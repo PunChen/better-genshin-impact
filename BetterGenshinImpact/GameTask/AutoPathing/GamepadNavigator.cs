@@ -118,8 +118,8 @@ public static class GamepadNavigator
                 var relativeRad = relativeAngle * Math.PI / 180.0;
 
                 // 直接按“当前坐标 -> 目标坐标”的相对方向推左摇杆，沿 JSON 路径点走
-                // 小地图箭头方向与摇杆方向相差 180°，这里取反
-                var stickX = -Math.Sin(relativeRad);
+                // 前后方向取反，左右方向保持
+                var stickX = Math.Sin(relativeRad);
                 var stickY = -Math.Cos(relativeRad);
                 var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
 
