@@ -114,7 +114,8 @@ public static class GamepadNavigator
                 // 计算目标相对当前相机方向的角度
                 var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
                 var cameraOrientation = CameraOrientation.Compute(ra.SrcMat);
-                var relativeAngle = NormalizeAngle(targetOrientation - cameraOrientation);
+                // 小地图箭头与摇杆方向存在 90° 顺时针偏差
+                var relativeAngle = NormalizeAngle(targetOrientation - cameraOrientation + 90);
                 var relativeRad = relativeAngle * Math.PI / 180.0;
 
                 // 直接按“当前坐标 -> 目标坐标”的相对方向推左摇杆，沿 JSON 路径点走
