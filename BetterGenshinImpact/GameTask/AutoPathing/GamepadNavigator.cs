@@ -59,24 +59,15 @@ public static class GamepadNavigator
         var gamepad = InputHub.Backend as GamepadInputBackend;
         var rotateTask = new CameraRotateTask(ct);
         var startTime = DateTime.UtcNow;
+        var leftStickHeld = false;
 
         try
         {
             for (var i = 0; i < 600 && !ct.IsCancellationRequested; i++)
             {
-                // 每次移动前先停下，确保基于最新识别到的坐标计算距离
-                if (gamepad is not null)
-                {
-                    gamepad.ReleaseLeftStick();
-                }
-                else
-                {
-                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                }
-
                 using var ra = TaskControl.CaptureToRectArea();
 
-                // 先检查交互条件：键盘模式每帧都会检查 EndAction，这里同样在移动前检查
+                // 先检查交互条件：键盘模式每帧都会检查 EndAction，这里同样在移动中检查
                 if (stopCondition is not null && stopCondition(ra))
                 {
                     Logger.LogInformation("手柄移动：识别到交互条件，停止移动");
@@ -86,6 +77,21 @@ public static class GamepadNavigator
                 var position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
                 if (position == default)
                 {
+                    // 位置识别失败时松开摇杆，避免盲走
+                    if (leftStickHeld)
+                    {
+                        if (gamepad is not null)
+                        {
+                            gamepad.ReleaseLeftStick();
+                        }
+                        else
+                        {
+                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                        }
+
+                        leftStickHeld = false;
+                    }
+
                     Logger.LogWarning("手柄移动：当前位置识别失败，暂停移动等待重新识别");
                     await TaskControl.Delay(150, ct);
                     continue;
@@ -111,15 +117,28 @@ public static class GamepadNavigator
                 var cameraOrientation = CameraOrientation.Compute(ra.SrcMat);
                 var relativeAngle = NormalizeAngle(targetOrientation - cameraOrientation);
 
-                // 2. 角度偏差较大时，先用右摇杆转到目标角度
+                // 2. 角度偏差较大时，先松开左摇杆，用右摇杆转到目标角度
                 if (Math.Abs(relativeAngle) > 8)
                 {
+                    if (leftStickHeld)
+                    {
+                        if (gamepad is not null)
+                        {
+                            gamepad.ReleaseLeftStick();
+                        }
+                        else
+                        {
+                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                        }
+
+                        leftStickHeld = false;
+                    }
+
                     await rotateTask.WaitUntilRotatedTo(targetOrientation, 5, 10);
                 }
 
-                // 3. 识别完成后再推杆走一小段，下一轮重新识别，避免盲走
+                // 3. 角度对齐后保持左摇杆持续推杆，不每轮松开
                 var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
-                var moveDurationMs = (int)Math.Clamp(distance * 15, 150, 400);
                 if (gamepad is not null)
                 {
                     gamepad.HoldLeftStick(0, magnitude);
@@ -129,18 +148,8 @@ public static class GamepadNavigator
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 }
 
-                await TaskControl.Delay(moveDurationMs, ct);
-
-                if (gamepad is not null)
-                {
-                    gamepad.ReleaseLeftStick();
-                }
-                else
-                {
-                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                }
-
-                await TaskControl.Delay(80, ct);
+                leftStickHeld = true;
+                await TaskControl.Delay(100, ct);
             }
         }
         finally
