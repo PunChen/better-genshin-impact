@@ -8,11 +8,19 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
+
+public enum GamepadMoveOutcome
+{
+    Arrived,
+    Interacted,
+    Failed
+}
 
 /// <summary>
 /// 手柄模式移动到指定游戏坐标的标准流程：
@@ -31,8 +39,8 @@ public static class GamepadNavigator
     /// <param name="arriveDistance">到达判定距离</param>
     /// <param name="heavyPushDistance">超过该距离使用重推（跑），否则轻推（走）</param>
     /// <param name="timeoutSeconds">超时时间</param>
-    /// <returns>是否到达</returns>
-    public static async Task<bool> MoveToAsync(
+    /// <param name="stopCondition">每轮识别后调用，返回 true 表示已交互，立即停止移动</param>
+    public static async Task<GamepadMoveOutcome> MoveToAsync(
         double gameX,
         double gameY,
         string mapName,
@@ -40,7 +48,8 @@ public static class GamepadNavigator
         CancellationToken ct,
         double arriveDistance = 3,
         double heavyPushDistance = 10,
-        int timeoutSeconds = 120)
+        int timeoutSeconds = 120,
+        Func<ImageRegion, bool>? stopCondition = null)
     {
         var map = MapManager.GetMap(mapName, mapMatchMethod);
         var imagePoint = map.ConvertGenshinMapCoordinatesToImageCoordinates(
@@ -66,6 +75,14 @@ public static class GamepadNavigator
                 }
 
                 using var ra = TaskControl.CaptureToRectArea();
+
+                // 先检查交互条件：键盘模式每帧都会检查 EndAction，这里同样在移动前检查
+                if (stopCondition is not null && stopCondition(ra))
+                {
+                    Logger.LogInformation("手柄移动：识别到交互条件，停止移动");
+                    return GamepadMoveOutcome.Interacted;
+                }
+
                 var position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
                 if (position == default)
                 {
@@ -81,7 +98,7 @@ public static class GamepadNavigator
                 if (distance < arriveDistance)
                 {
                     Logger.LogInformation("手柄移动：已到达目标附近，距离 {Distance:F1}", distance);
-                    return true;
+                    return GamepadMoveOutcome.Arrived;
                 }
 
                 if ((DateTime.UtcNow - startTime).TotalSeconds > timeoutSeconds)
@@ -138,7 +155,7 @@ public static class GamepadNavigator
             }
         }
 
-        return false;
+        return GamepadMoveOutcome.Failed;
     }
 
     private static double NormalizeAngle(double angle)

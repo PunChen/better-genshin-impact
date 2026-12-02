@@ -234,7 +234,8 @@ public class GoToCraftingBenchTask
     }
 
     /// <summary>
-    /// 手柄模式：按合成台 JSON 先传送，再移动到最后一个路径点，最后按 X 交互。
+    /// 手柄模式：按合成台 JSON 先传送，再沿路径点移动；
+    /// 每轮移动前检查“合成”交互提示，出现即按 X 并停止，不再走后续备用路径点。
     /// </summary>
     private async Task GoToCraftingBenchByGamepad(PathingTask task, CancellationToken ct)
     {
@@ -250,16 +251,22 @@ public class GoToCraftingBenchTask
         var pathPoints = task.Positions.Where(position => position.Type != "teleport").ToList();
         foreach (var point in pathPoints)
         {
-            await GamepadNavigator.MoveToAsync(point.X, point.Y, task.Info.MapName, task.Info.MapMatchMethod, ct);
-            await Delay(300, ct);
+            var outcome = await GamepadNavigator.MoveToAsync(
+                point.X,
+                point.Y,
+                task.Info.MapName,
+                task.Info.MapMatchMethod,
+                ct,
+                stopCondition: ra => Bv.FindFAndPress(ra, text: this.craftLocalizedString));
 
-            using var ra = CaptureToRectArea();
-            if (Bv.FindFAndPress(ra, text: this.craftLocalizedString))
+            if (outcome == GamepadMoveOutcome.Interacted)
             {
-                Logger.LogInformation("手柄模式：已在路径点 ({X:F1},{Y:F1}) 打开合成台", point.X, point.Y);
+                Logger.LogInformation("手柄模式：接近路径点 ({X:F1},{Y:F1}) 时识别到合成台并交互", point.X, point.Y);
                 await Delay(1000, ct);
                 return;
             }
+
+            await Delay(200, ct);
         }
 
         Logger.LogWarning("手柄模式：走完合成台路径仍未识别到交互按钮");
