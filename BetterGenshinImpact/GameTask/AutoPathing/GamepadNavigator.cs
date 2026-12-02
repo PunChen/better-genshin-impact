@@ -33,8 +33,8 @@ public static class GamepadNavigator
         string mapName,
         string mapMatchMethod,
         CancellationToken ct,
-        double arriveDistance = 6,
-        double heavyPushDistance = 10,
+        double arriveDistance = 3,
+        double heavyPushDistance = 5,
         int timeoutSeconds = 120,
         Func<ImageRegion, bool>? stopCondition = null)
     {
@@ -86,12 +86,21 @@ public static class GamepadNavigator
                     continue;
                 }
 
-                var distance = Navigation.GetDistance(imageWaypoint, position);
+                var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+                if (gamePosition is null)
+                {
+                    ReleaseMove(gamepad, ref leftStickHeld);
+                    Logger.LogWarning("手柄移动：图像坐标转换游戏坐标失败");
+                    await TaskControl.Delay(50, ct);
+                    continue;
+                }
+
+                var distance = GetDistance(target.X, target.Y, gamePosition.Value.X, gamePosition.Value.Y);
                 if (i % 10 == 0)
                 {
                     Logger.LogInformation(
-                        "手柄移动：位置({X:F1},{Y:F1})，目标({TX:F1},{TY:F1})，距离 {Distance:F1}",
-                        position.X, position.Y, imageWaypoint.X, imageWaypoint.Y, distance);
+                        "手柄移动：游戏坐标({X:F1},{Y:F1})，JSON目标({TX:F1},{TY:F1})，距离 {Distance:F1}",
+                        gamePosition.Value.X, gamePosition.Value.Y, target.X, target.Y, distance);
                 }
 
                 if (distance < arriveDistance)
@@ -220,6 +229,13 @@ public static class GamepadNavigator
 
         gamepad.ReleaseLeftStick();
         leftStickHeld = false;
+    }
+
+    private static double GetDistance(double x1, double y1, double x2, double y2)
+    {
+        var dx = x2 - x1;
+        var dy = y2 - y1;
+        return Math.Sqrt(dx * dx + dy * dy);
     }
 
     private static double NormalizeAngle(double angle)
