@@ -59,6 +59,11 @@ public static class GamepadNavigator
         var gamepad = InputHub.Backend as GamepadInputBackend;
         var startTime = DateTime.UtcNow;
         var leftStickHeld = false;
+        var directionReady = false;
+        var stickX = 0.0;
+        var stickY = 0.0;
+        var lastDistance = double.MaxValue;
+        var noProgressCount = 0;
 
         try
         {
@@ -79,16 +84,7 @@ public static class GamepadNavigator
                     // 位置识别失败时松开摇杆，避免盲走
                     if (leftStickHeld)
                     {
-                        if (gamepad is not null)
-                        {
-                            gamepad.ReleaseLeftStick();
-                        }
-                        else
-                        {
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                        }
-
-                        leftStickHeld = false;
+                        ReleaseMove(gamepad, ref leftStickHeld);
                     }
 
                     Logger.LogWarning("手柄移动：当前位置识别失败，暂停移动等待重新识别");
@@ -97,8 +93,11 @@ public static class GamepadNavigator
                 }
 
                 var distance = Navigation.GetDistance(imageWaypoint, position);
-                Logger.LogInformation("手柄移动：识别到位置({X:F1},{Y:F1})，目标({TX:F1},{TY:F1})，距离 {Distance:F1}",
-                    position.X, position.Y, imageWaypoint.X, imageWaypoint.Y, distance);
+                if (i % 10 == 0)
+                {
+                    Logger.LogInformation("手柄移动：识别到位置({X:F1},{Y:F1})，目标({TX:F1},{TY:F1})，距离 {Distance:F1}",
+                        position.X, position.Y, imageWaypoint.X, imageWaypoint.Y, distance);
+                }
 
                 if (distance < arriveDistance)
                 {
@@ -111,26 +110,37 @@ public static class GamepadNavigator
                     throw new Exception($"手柄模式：移动到目标超时（距离 {distance:F1}）");
                 }
 
-                // 计算目标相对当前相机方向的角度
-                var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
-                var cameraOrientation = CameraOrientation.Compute(ra.SrcMat);
-                // 小地图箭头与摇杆方向存在 90° 顺时针偏差
-                var relativeAngle = NormalizeAngle(targetOrientation - cameraOrientation + 90);
-                var relativeRad = relativeAngle * Math.PI / 180.0;
-
-                // 直接按“当前坐标 -> 目标坐标”的相对方向推左摇杆，沿 JSON 路径点走
-                // 前后方向取反，左右方向保持
-                var stickX = Math.Sin(relativeRad);
-                var stickY = -Math.Cos(relativeRad);
-                var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
-
-                if (i % 10 == 0)
+                // 只在进入新路径点或长时间没有前进时计算一次方向，不每帧检查相机角度
+                if (!directionReady || noProgressCount > 40)
                 {
+                    var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
+                    var cameraOrientation = CameraOrientation.Compute(ra.SrcMat);
+                    var relativeAngle = NormalizeAngle(targetOrientation - cameraOrientation + 90);
+                    var relativeRad = relativeAngle * Math.PI / 180.0;
+
+                    stickX = Math.Sin(relativeRad);
+                    stickY = -Math.Cos(relativeRad);
+                    directionReady = true;
+                    noProgressCount = 0;
+
                     Logger.LogInformation(
-                        "手柄移动：相机 {Camera:F1}°，目标 {Target:F1}°，相对 {Relative:F1}°，摇杆({X:F2},{Y:F2})，幅度 {Magnitude:F2}",
-                        cameraOrientation, targetOrientation, relativeAngle, stickX, stickY, magnitude);
+                        "手柄移动：锁定方向 相机 {Camera:F1}°，目标 {Target:F1}°，相对 {Relative:F1}°，摇杆({X:F2},{Y:F2})",
+                        cameraOrientation, targetOrientation, relativeAngle, stickX, stickY);
                 }
 
+                // 进度检测：距离减少不足时累计，长时间不前进才重新计算一次方向
+                if (distance < lastDistance - 0.5)
+                {
+                    noProgressCount = 0;
+                }
+                else
+                {
+                    noProgressCount++;
+                }
+
+                lastDistance = distance;
+
+                var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
                 if (gamepad is not null)
                 {
                     gamepad.HoldLeftStick(stickX * magnitude, stickY * magnitude);
@@ -157,6 +167,25 @@ public static class GamepadNavigator
         }
 
         return GamepadMoveOutcome.Failed;
+    }
+
+    private static void ReleaseMove(GamepadInputBackend? gamepad, ref bool leftStickHeld)
+    {
+        if (!leftStickHeld)
+        {
+            return;
+        }
+
+        if (gamepad is not null)
+        {
+            gamepad.ReleaseLeftStick();
+        }
+        else
+        {
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        }
+
+        leftStickHeld = false;
     }
 
     private static double NormalizeAngle(double angle)
