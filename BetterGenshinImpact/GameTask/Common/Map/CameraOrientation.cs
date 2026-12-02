@@ -78,9 +78,9 @@ public class CameraOrientation
                 var b = pixel.Item0;
                 var g = pixel.Item1;
                 var r = pixel.Item2;
-                var max = Math.Max(b, Math.Max(g, r));
-                var min = Math.Min(b, Math.Min(g, r));
-                var saturation = max <= 0 ? 0 : (max - min) / (double)max;
+                var maxChannel = Math.Max(b, Math.Max(g, r));
+                var minChannel = Math.Min(b, Math.Min(g, r));
+                var saturation = maxChannel <= 0 ? 0 : (maxChannel - minChannel) / (double)maxChannel;
 
                 var degree = (int)((Math.Atan2(dy, dx) * 180.0 / Math.PI + 360) % 360);
                 saturationSum[degree] += saturation;
@@ -109,8 +109,10 @@ public class CameraOrientation
 
         var bestAngle = 0;
         var bestSaturation = double.MaxValue;
+        var meanSaturation = 0.0;
         for (var i = 0; i < 360; i++)
         {
+            meanSaturation += smoothed[i];
             if (smoothed[i] < bestSaturation)
             {
                 bestSaturation = smoothed[i];
@@ -118,7 +120,9 @@ public class CameraOrientation
             }
         }
 
-        Debug.WriteLine($"手柄小地图扇形朝向：{bestAngle}°，饱和度 {bestSaturation:F3}");
+        meanSaturation /= 360.0;
+        Debug.WriteLine(
+            $"手柄小地图扇形朝向：{bestAngle}°，饱和度 {bestSaturation:F3}，平均 {meanSaturation:F3}");
         return bestAngle;
     }
 

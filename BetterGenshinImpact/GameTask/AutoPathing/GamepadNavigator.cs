@@ -97,7 +97,11 @@ public static class GamepadNavigator
                 }
 
                 var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
-                gamepad.HoldLeftStick(0, magnitude);
+
+                // 对准后不再调整方向，左摇杆固定推到正北（正前方）
+                const double northStickX = 0.0;
+                const double northStickY = 1.0;
+                gamepad.HoldLeftStick(northStickX, northStickY * magnitude);
                 leftStickHeld = true;
 
                 await TaskControl.Delay(100, ct);
