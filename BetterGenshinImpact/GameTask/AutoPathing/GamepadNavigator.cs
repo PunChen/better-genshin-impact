@@ -196,18 +196,18 @@ public static class GamepadNavigator
         return Math.Sqrt(dx * dx + dy * dy);
     }
 
+    /// <summary>
+    /// 归一化到 (-180, 180]：逆时针最多 180°，顺时针最多 -180°。
+    /// 例如 190 -> -170（顺时针 170°），-190 -> 170（逆时针 170°）。
+    /// </summary>
     private static double NormalizeAngle(double angle)
     {
-        angle %= 360;
-        if (angle > 180)
+        var normalized = Math.IEEERemainder(angle, 360.0);
+        if (normalized <= -180.0)
         {
-            angle -= 360;
-        }
-        else if (angle < -180)
-        {
-            angle += 360;
+            normalized += 360.0;
         }
 
-        return angle;
+        return normalized;
     }
 }
