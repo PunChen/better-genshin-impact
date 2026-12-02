@@ -57,7 +57,6 @@ public static class GamepadNavigator
         var imageWaypoint = new Waypoint { X = imagePoint.X, Y = imagePoint.Y };
 
         var gamepad = InputHub.Backend as GamepadInputBackend;
-        var rotateTask = new CameraRotateTask(ct);
         var startTime = DateTime.UtcNow;
         var leftStickHeld = false;
 
@@ -112,36 +111,27 @@ public static class GamepadNavigator
                     throw new Exception($"手柄模式：移动到目标超时（距离 {distance:F1}）");
                 }
 
-                // 1. 计算正确角度：目标朝向 - 当前相机朝向
+                // 计算目标相对当前相机方向的角度
                 var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
                 var cameraOrientation = CameraOrientation.Compute(ra.SrcMat);
                 var relativeAngle = NormalizeAngle(targetOrientation - cameraOrientation);
+                var relativeRad = relativeAngle * Math.PI / 180.0;
 
-                // 2. 角度偏差较大时，先松开左摇杆，用右摇杆转到目标角度
-                if (Math.Abs(relativeAngle) > 8)
+                // 直接按“当前坐标 -> 目标坐标”的相对方向推左摇杆，沿 JSON 路径点走
+                var stickX = Math.Sin(relativeRad);
+                var stickY = Math.Cos(relativeRad);
+                var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
+
+                if (i % 10 == 0)
                 {
-                    if (leftStickHeld)
-                    {
-                        if (gamepad is not null)
-                        {
-                            gamepad.ReleaseLeftStick();
-                        }
-                        else
-                        {
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                        }
-
-                        leftStickHeld = false;
-                    }
-
-                    await rotateTask.WaitUntilRotatedTo(targetOrientation, 5, 10);
+                    Logger.LogInformation(
+                        "手柄移动：相机 {Camera:F1}°，目标 {Target:F1}°，相对 {Relative:F1}°，摇杆({X:F2},{Y:F2})，幅度 {Magnitude:F2}",
+                        cameraOrientation, targetOrientation, relativeAngle, stickX, stickY, magnitude);
                 }
 
-                // 3. 角度对齐后保持左摇杆持续推杆，不每轮松开
-                var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
                 if (gamepad is not null)
                 {
-                    gamepad.HoldLeftStick(0, magnitude);
+                    gamepad.HoldLeftStick(stickX * magnitude, stickY * magnitude);
                 }
                 else
                 {
