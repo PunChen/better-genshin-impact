@@ -3,12 +3,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Input.Backends.Gamepad;
-using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
-using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -24,15 +22,14 @@ public enum GamepadMoveOutcome
 }
 
 /// <summary>
-/// 手柄模式移动到指定游戏坐标：
-/// 识别当前位置/朝向 → 转到目标方位 → 左摇杆持续向正前方走 → 到达目标。
-/// 角度约定：北=+y、东=+x，从 +x 逆时针为正（0/90/180/270）。
+/// 手柄模式移动到指定路径点：
+/// 识别当前位置与朝向 → 转向到路径点方位 → 左摇杆正前直走 → 到达。
+/// 角度按小地图屏幕坐标：0=东、90=南、180=西、270=北（y 向下）。
 /// </summary>
 public static class GamepadNavigator
 {
     public static async Task<GamepadMoveOutcome> MoveToAsync(
-        double gameX,
-        double gameY,
+        Waypoint target,
         string mapName,
         string mapMatchMethod,
         CancellationToken ct,
@@ -42,6 +39,10 @@ public static class GamepadNavigator
         Func<ImageRegion, bool>? stopCondition = null)
     {
         var map = MapManager.GetMap(mapName, mapMatchMethod);
+        var imagePoint = map.ConvertGenshinMapCoordinatesToImageCoordinates(
+            new Point2f((float)target.X, (float)target.Y));
+        var imageWaypoint = new Waypoint { X = imagePoint.X, Y = imagePoint.Y };
+
         var gamepad = InputHub.Backend as GamepadInputBackend;
         if (gamepad is null)
         {
@@ -53,13 +54,10 @@ public static class GamepadNavigator
 
         try
         {
-            // 1. 先转到“当前位置 -> 目标点”的方位
-            if (!await RotateToBearingAsync(gamepad, map, gameX, gameY, mapName, mapMatchMethod, ct))
-            {
-                Logger.LogWarning("手柄移动：转向目标方位失败");
-            }
+            // 1. 转向目标路径点
+            await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
 
-            // 2. 正前方持续推杆，直到接近目标点
+            // 2. 朝正前方持续推杆，直到接近目标
             for (var i = 0; i < 600 && !ct.IsCancellationRequested; i++)
             {
                 using var ra = TaskControl.CaptureToRectArea();
@@ -79,20 +77,12 @@ public static class GamepadNavigator
                     continue;
                 }
 
-                var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
-                if (gamePosition is null)
-                {
-                    ReleaseMove(gamepad, ref leftStickHeld);
-                    await TaskControl.Delay(150, ct);
-                    continue;
-                }
-
-                var distance = GetDistance(gameX, gameY, gamePosition.Value.X, gamePosition.Value.Y);
+                var distance = Navigation.GetDistance(imageWaypoint, position);
                 if (i % 10 == 0)
                 {
                     Logger.LogInformation(
                         "手柄移动：位置({X:F1},{Y:F1})，目标({TX:F1},{TY:F1})，距离 {Distance:F1}",
-                        gamePosition.Value.X, gamePosition.Value.Y, gameX, gameY, distance);
+                        position.X, position.Y, imageWaypoint.X, imageWaypoint.Y, distance);
                 }
 
                 if (distance < arriveDistance)
@@ -122,13 +112,12 @@ public static class GamepadNavigator
     }
 
     /// <summary>
-    /// 用右摇杆转到目标方位。角度为正表示逆时针，为负表示顺时针。
+    /// 用小地图朝向和“当前位置 → 目标点”的方位计算夹角，转动右摇杆对准目标。
+    /// 夹角范围 (-180,180]：正数为逆时针，负数为顺时针。
     /// </summary>
-    private static async Task<bool> RotateToBearingAsync(
+    private static async Task RotateToTargetAsync(
         GamepadInputBackend gamepad,
-        ISceneMap map,
-        double targetX,
-        double targetY,
+        Waypoint imageWaypoint,
         string mapName,
         string mapMatchMethod,
         CancellationToken ct)
@@ -143,33 +132,26 @@ public static class GamepadNavigator
                 continue;
             }
 
-            var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
-            if (gamePosition is null)
-            {
-                await TaskControl.Delay(150, ct);
-                continue;
-            }
-
-            var bearing = GetBearing(targetX - gamePosition.Value.X, targetY - gamePosition.Value.Y);
-            var headingScreen = CameraOrientation.Compute(ra.SrcMat);
-            var heading = NormalizeAngle(-headingScreen);
-            var delta = NormalizeAngle(bearing - heading);
+            var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
+            var heading = CameraOrientation.Compute(ra.SrcMat);
+            var delta = NormalizeAngle(targetOrientation - heading);
 
             if (Math.Abs(delta) < 5)
             {
-                Logger.LogInformation("手柄移动：已对准目标，朝向 {Heading:F1}°，目标方位 {Bearing:F1}°", heading, bearing);
-                return true;
+                Logger.LogInformation(
+                    "手柄移动：已对准目标，朝向 {Heading:F1}°，目标方位 {Target:F1}°",
+                    heading, targetOrientation);
+                return;
             }
 
-            // 右摇杆向右=顺时针（角度减小），所以传入 -delta
             Logger.LogInformation(
-                "手柄移动：转向 当前 {Heading:F1}° 目标 {Bearing:F1}° 夹角 {Delta:F1}°",
-                heading, bearing, delta);
-            gamepad.TurnByAngle(-delta);
+                "手柄移动：转向 朝向 {Heading:F1}° 目标 {Target:F1}° 夹角 {Delta:F1}°",
+                heading, targetOrientation, delta);
+
+            // 屏幕角度顺时针为正，右摇杆向右也是顺时针
+            gamepad.TurnByAngle(delta);
             await TaskControl.Delay(200, ct);
         }
-
-        return false;
     }
 
     private static void ReleaseMove(GamepadInputBackend gamepad, ref bool leftStickHeld)
@@ -183,23 +165,6 @@ public static class GamepadNavigator
         leftStickHeld = false;
     }
 
-    private static double GetBearing(double dx, double dy)
-    {
-        var angle = Math.Atan2(dy, dx) * 180.0 / Math.PI;
-        return NormalizeAngle(angle);
-    }
-
-    private static double GetDistance(double x1, double y1, double x2, double y2)
-    {
-        var dx = x2 - x1;
-        var dy = y2 - y1;
-        return Math.Sqrt(dx * dx + dy * dy);
-    }
-
-    /// <summary>
-    /// 归一化到 (-180, 180]：逆时针最多 180°，顺时针最多 -180°。
-    /// 例如 190 -> -170（顺时针 170°），-190 -> 170（逆时针 170°）。
-    /// </summary>
     private static double NormalizeAngle(double angle)
     {
         var normalized = Math.IEEERemainder(angle, 360.0);

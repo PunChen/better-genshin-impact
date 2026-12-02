@@ -252,8 +252,7 @@ public class GoToCraftingBenchTask
         foreach (var point in pathPoints)
         {
             var outcome = await GamepadNavigator.MoveToAsync(
-                point.X,
-                point.Y,
+                point,
                 task.Info.MapName,
                 task.Info.MapMatchMethod,
                 ct,

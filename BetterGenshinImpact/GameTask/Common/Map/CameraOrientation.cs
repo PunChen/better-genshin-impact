@@ -2,7 +2,6 @@ using BetterGenshinImpact.Core.Input.Backends.Gamepad;
 using BetterGenshinImpact.GameTask.Model.Area;
 using OpenCvSharp;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -26,12 +25,12 @@ public class CameraOrientation
         var assets = MapAssets.Get(mat.Width, mat.Height);
         if (GamepadMode.Enabled)
         {
-            // 手柄小地图用直接检测玩家箭头的方式，避免旋转模型在缩放/图标干扰下输出错误角度
+            // 手柄小地图用白色扇形（低饱和度区域）确定朝向
             using var gamepadMiniMap = new Mat(mat, assets.MimiMapRect);
-            var arrowAngle = ComputeByMinimapArrow(gamepadMiniMap);
-            if (arrowAngle >= 0)
+            var sectorAngle = ComputeByMinimapSector(gamepadMiniMap);
+            if (sectorAngle >= 0)
             {
-                return arrowAngle;
+                return sectorAngle;
             }
         }
 
@@ -40,10 +39,11 @@ public class CameraOrientation
     }
 
     /// <summary>
-    /// 通过小地图上的玩家箭头直接计算相机朝向。
-    /// 白色菱形为玩家位置，青色三角为朝向，返回角度 0=东、90=北（与路径朝向一致）。
+    /// 通过小地图中心的白色扇形计算朝向。
+    /// 扇形区域饱和度最低，取环带内饱和度最小的角度作为相机朝向。
+    /// 返回屏幕角度：0=东、90=南、180=西、270=北（y 向下）。
     /// </summary>
-    public static float ComputeByMinimapArrow(Mat miniMap)
+    public static float ComputeByMinimapSector(Mat miniMap)
     {
         var width = miniMap.Width;
         var height = miniMap.Height;
@@ -54,11 +54,13 @@ public class CameraOrientation
 
         var centerX = width / 2f;
         var centerY = height / 2f;
-        var radius = width * 0.45f;
-        var radiusSq = radius * radius;
+        var radiusMin = width * 0.12f;
+        var radiusMax = width * 0.42f;
+        var radiusMinSq = radiusMin * radiusMin;
+        var radiusMaxSq = radiusMax * radiusMax;
 
-        var cyanPoints = new List<Point2f>();
-        var whitePoints = new List<(float X, float Y, float DistanceSq)>();
+        var saturationSum = new double[360];
+        var sampleCount = new int[360];
 
         for (var y = 0; y < height; y++)
         {
@@ -67,7 +69,7 @@ public class CameraOrientation
                 var dx = x - centerX;
                 var dy = y - centerY;
                 var distanceSq = dx * dx + dy * dy;
-                if (distanceSq > radiusSq)
+                if (distanceSq < radiusMinSq || distanceSq > radiusMaxSq)
                 {
                     continue;
                 }
@@ -76,72 +78,48 @@ public class CameraOrientation
                 var b = pixel.Item0;
                 var g = pixel.Item1;
                 var r = pixel.Item2;
+                var max = Math.Max(b, Math.Max(g, r));
+                var min = Math.Min(b, Math.Min(g, r));
+                var saturation = max <= 0 ? 0 : (max - min) / (double)max;
 
-                if (b > 140 && g > 120 && r < 120)
-                {
-                    cyanPoints.Add(new Point2f(x, y));
-                }
-                else if (r > 200 && g > 200 && b > 200)
-                {
-                    whitePoints.Add((x, y, distanceSq));
-                }
+                var degree = (int)((Math.Atan2(dy, dx) * 180.0 / Math.PI + 360) % 360);
+                saturationSum[degree] += saturation;
+                sampleCount[degree]++;
             }
         }
 
-        if (cyanPoints.Count < 20)
+        var profile = new double[360];
+        for (var i = 0; i < 360; i++)
         {
-            return -1;
+            profile[i] = sampleCount[i] > 0 ? saturationSum[i] / sampleCount[i] : 1.0;
         }
 
-        // 取离中心最近的一圈白色像素作为玩家标记，避免被远处图标干扰
-        float whiteX = centerX;
-        float whiteY = centerY;
-        if (whitePoints.Count > 0)
+        // 平滑，避免单个地图图标的干扰
+        var smoothed = new double[360];
+        for (var i = 0; i < 360; i++)
         {
-            whitePoints.Sort((a, b2) => a.DistanceSq.CompareTo(b2.DistanceSq));
-            var take = Math.Min(60, whitePoints.Count);
-            var sumX = 0f;
-            var sumY = 0f;
-            for (var i = 0; i < take; i++)
+            var sum = 0.0;
+            for (var k = -6; k <= 6; k++)
             {
-                sumX += whitePoints[i].X;
-                sumY += whitePoints[i].Y;
+                sum += profile[(i + k + 360) % 360];
             }
 
-            whiteX = sumX / take;
-            whiteY = sumY / take;
+            smoothed[i] = sum / 13.0;
         }
 
-        // 青色三角形离玩家最远的点作为箭头尖端
-        var tipX = whiteX;
-        var tipY = whiteY;
-        var maxDistanceSq = -1f;
-        foreach (var point in cyanPoints)
+        var bestAngle = 0;
+        var bestSaturation = double.MaxValue;
+        for (var i = 0; i < 360; i++)
         {
-            var dx = point.X - whiteX;
-            var dy = point.Y - whiteY;
-            var distanceSq = dx * dx + dy * dy;
-            if (distanceSq > maxDistanceSq)
+            if (smoothed[i] < bestSaturation)
             {
-                maxDistanceSq = distanceSq;
-                tipX = point.X;
-                tipY = point.Y;
+                bestSaturation = smoothed[i];
+                bestAngle = i;
             }
         }
 
-        if (maxDistanceSq <= 1)
-        {
-            return -1;
-        }
-
-        var angle = (float)(Math.Atan2(-(tipY - whiteY), tipX - whiteX) * 180.0 / Math.PI);
-        if (angle < 0)
-        {
-            angle += 360;
-        }
-
-        Debug.WriteLine($"手柄小地图箭头角度：{angle:F1}，tip=({tipX:F0},{tipY:F0})，player=({whiteX:F0},{whiteY:F0})");
-        return angle;
+        Debug.WriteLine($"手柄小地图扇形朝向：{bestAngle}°，饱和度 {bestSaturation:F3}");
+        return bestAngle;
     }
 
     /// <summary>
