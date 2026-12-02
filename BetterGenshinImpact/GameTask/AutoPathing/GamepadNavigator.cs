@@ -33,7 +33,7 @@ public static class GamepadNavigator
         string mapName,
         string mapMatchMethod,
         CancellationToken ct,
-        double arriveDistance = 3,
+        double arriveDistance = 6,
         double heavyPushDistance = 10,
         int timeoutSeconds = 120,
         Func<ImageRegion, bool>? stopCondition = null)
@@ -53,6 +53,7 @@ public static class GamepadNavigator
         var leftStickHeld = false;
         var lastDistance = double.MaxValue;
         var increaseCount = 0;
+        var sameCount = 0;
 
         try
         {
@@ -104,7 +105,7 @@ public static class GamepadNavigator
                     throw new Exception($"手柄模式：移动到目标超时（距离 {distance:F1}）");
                 }
 
-                // 距离持续变大说明方向偏了，重新对准一次
+                // 距离变大说明走过头，距离长时间不变说明定位卡住，都需要重新对准
                 if (distance > lastDistance + 0.5)
                 {
                     increaseCount++;
@@ -114,15 +115,33 @@ public static class GamepadNavigator
                     increaseCount = 0;
                 }
 
+                if (Math.Abs(distance - lastDistance) < 0.1)
+                {
+                    sameCount++;
+                }
+                else
+                {
+                    sameCount = 0;
+                }
+
                 lastDistance = distance;
 
-                if (increaseCount > 10)
+                if (increaseCount > 5 || sameCount > 8)
                 {
                     ReleaseMove(gamepad, ref leftStickHeld);
-                    Logger.LogWarning("手柄移动：距离未减小，重新对准目标");
+                    Logger.LogWarning(
+                        "手柄移动：距离没有持续减小（增加 {Increase} 次，不变 {Same} 次），重新对准目标",
+                        increaseCount, sameCount);
+                    if (sameCount > 8)
+                    {
+                        Navigation.Reset();
+                    }
+
                     await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
                     increaseCount = 0;
+                    sameCount = 0;
                     lastDistance = double.MaxValue;
+                    continue;
                 }
 
                 var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
