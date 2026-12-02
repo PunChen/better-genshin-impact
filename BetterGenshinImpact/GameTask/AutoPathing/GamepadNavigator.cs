@@ -51,14 +51,16 @@ public static class GamepadNavigator
 
         var startTime = DateTime.UtcNow;
         var leftStickHeld = false;
+        var lastDistance = double.MaxValue;
+        var increaseCount = 0;
 
         try
         {
             // 1. 转向目标路径点
             await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
 
-            // 2. 朝正前方持续推杆，直到接近目标
-            for (var i = 0; i < 600 && !ct.IsCancellationRequested; i++)
+            // 2. 朝正前方持续推杆，高频识别位置直到接近目标
+            for (var i = 0; i < 2000 && !ct.IsCancellationRequested; i++)
             {
                 using var ra = TaskControl.CaptureToRectArea();
 
@@ -68,12 +70,18 @@ public static class GamepadNavigator
                     return GamepadMoveOutcome.Interacted;
                 }
 
-                var position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
+                // 优先局部匹配，速度远快于带全局回退的 GetPositionStable
+                var position = Navigation.GetPosition(ra, mapName, mapMatchMethod);
+                if (position == default)
+                {
+                    position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
+                }
+
                 if (position == default)
                 {
                     ReleaseMove(gamepad, ref leftStickHeld);
                     Logger.LogWarning("手柄移动：当前位置识别失败，暂停移动等待重新识别");
-                    await TaskControl.Delay(150, ct);
+                    await TaskControl.Delay(50, ct);
                     continue;
                 }
 
@@ -96,6 +104,27 @@ public static class GamepadNavigator
                     throw new Exception($"手柄模式：移动到目标超时（距离 {distance:F1}）");
                 }
 
+                // 距离持续变大说明方向偏了，重新对准一次
+                if (distance > lastDistance + 0.5)
+                {
+                    increaseCount++;
+                }
+                else
+                {
+                    increaseCount = 0;
+                }
+
+                lastDistance = distance;
+
+                if (increaseCount > 10)
+                {
+                    ReleaseMove(gamepad, ref leftStickHeld);
+                    Logger.LogWarning("手柄移动：距离未减小，重新对准目标");
+                    await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
+                    increaseCount = 0;
+                    lastDistance = double.MaxValue;
+                }
+
                 var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
 
                 // 对准后不再调整方向，左摇杆固定推到正北（正前方）
@@ -104,7 +133,8 @@ public static class GamepadNavigator
                 gamepad.HoldLeftStick(northStickX, northStickY * magnitude);
                 leftStickHeld = true;
 
-                await TaskControl.Delay(100, ct);
+                // 高频循环：不额外等待，识别本身已是节流
+                await TaskControl.Delay(10, ct);
             }
         }
         finally
@@ -129,10 +159,14 @@ public static class GamepadNavigator
         for (var attempt = 0; attempt < 8 && !ct.IsCancellationRequested; attempt++)
         {
             using var ra = TaskControl.CaptureToRectArea();
-            var position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
+            var position = Navigation.GetPosition(ra, mapName, mapMatchMethod);
             if (position == default)
             {
-                await TaskControl.Delay(150, ct);
+                position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
+            }
+            if (position == default)
+            {
+                await TaskControl.Delay(50, ct);
                 continue;
             }
 
