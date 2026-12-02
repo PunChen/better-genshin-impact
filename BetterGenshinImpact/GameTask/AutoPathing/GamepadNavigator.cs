@@ -57,6 +57,33 @@ public static class GamepadNavigator
 
         try
         {
+            // 0. 如果已经在该路径点附近，直接算到达，避免原地转向
+            using (var initialRa = TaskControl.CaptureToRectArea())
+            {
+                var initialPosition = Navigation.GetPosition(initialRa, mapName, mapMatchMethod);
+                if (initialPosition == default)
+                {
+                    initialPosition = Navigation.GetPositionStable(initialRa, mapName, mapMatchMethod);
+                }
+
+                if (initialPosition != default)
+                {
+                    var initialGamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(initialPosition);
+                    if (initialGamePosition is not null)
+                    {
+                        var initialDistance = GetDistance(
+                            target.X, target.Y, initialGamePosition.Value.X, initialGamePosition.Value.Y);
+                        if (initialDistance < arriveDistance)
+                        {
+                            Logger.LogInformation(
+                                "手柄移动：已在路径点附近，游戏坐标({X:F1},{Y:F1})，距离 {Distance:F1}",
+                                initialGamePosition.Value.X, initialGamePosition.Value.Y, initialDistance);
+                            return GamepadMoveOutcome.Arrived;
+                        }
+                    }
+                }
+            }
+
             // 1. 转向目标路径点
             await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
 

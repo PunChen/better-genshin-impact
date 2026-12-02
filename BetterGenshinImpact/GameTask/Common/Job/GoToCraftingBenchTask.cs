@@ -249,14 +249,31 @@ public class GoToCraftingBenchTask
         }
 
         var pathPoints = task.Positions.Where(position => position.Type != "teleport").ToList();
-        foreach (var point in pathPoints)
+        var lastArrived = false;
+        for (var index = 0; index < pathPoints.Count; index++)
         {
-            var outcome = await GamepadNavigator.MoveToAsync(
-                point,
-                task.Info.MapName,
-                task.Info.MapMatchMethod,
-                ct,
-                stopCondition: ra => Bv.FindFAndPress(ra, text: this.craftLocalizedString));
+            var point = pathPoints[index];
+            GamepadMoveOutcome outcome;
+            try
+            {
+                outcome = await GamepadNavigator.MoveToAsync(
+                    point,
+                    task.Info.MapName,
+                    task.Info.MapMatchMethod,
+                    ct,
+                    timeoutSeconds: 30,
+                    stopCondition: ra => Bv.FindFAndPress(ra, text: this.craftLocalizedString));
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                Logger.LogWarning("手柄模式：移动到路径点 ({X:F1},{Y:F1}) 失败：{Message}", point.X, point.Y, e.Message);
+                lastArrived = false;
+                continue;
+            }
 
             if (outcome == GamepadMoveOutcome.Interacted)
             {
@@ -265,10 +282,32 @@ public class GoToCraftingBenchTask
                 return;
             }
 
-            await Delay(200, ct);
+            if (outcome == GamepadMoveOutcome.Arrived)
+            {
+                lastArrived = index == pathPoints.Count - 1;
+                Logger.LogInformation(
+                    "手柄模式：已到达路径点 {Index}/{Total} ({X:F1},{Y:F1})",
+                    index + 1, pathPoints.Count, point.X, point.Y);
+            }
+            else
+            {
+                lastArrived = false;
+                Logger.LogWarning(
+                    "手柄模式：路径点 {Index}/{Total} ({X:F1},{Y:F1}) 未到达，继续下一个点",
+                    index + 1, pathPoints.Count, point.X, point.Y);
+            }
+
+            await Delay(100, ct);
         }
 
-        Logger.LogWarning("手柄模式：走完合成台路径仍未识别到交互按钮");
+        if (lastArrived)
+        {
+            Logger.LogInformation("手柄模式：8 个路径点全部走完，已到达合成台");
+        }
+        else
+        {
+            Logger.LogWarning("手柄模式：8 个路径点走完仍未到达合成台");
+        }
     }
 
     /// <summary>
