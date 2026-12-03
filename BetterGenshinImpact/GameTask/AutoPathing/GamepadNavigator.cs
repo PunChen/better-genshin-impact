@@ -7,6 +7,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -39,9 +40,6 @@ public static class GamepadNavigator
         Func<ImageRegion, bool>? stopCondition = null)
     {
         var map = MapManager.GetMap(mapName, mapMatchMethod);
-        var imagePoint = map.ConvertGenshinMapCoordinatesToImageCoordinates(
-            new Point2f((float)target.X, (float)target.Y));
-        var imageWaypoint = new Waypoint { X = imagePoint.X, Y = imagePoint.Y };
 
         var gamepad = InputHub.Backend as GamepadInputBackend;
         if (gamepad is null)
@@ -85,7 +83,7 @@ public static class GamepadNavigator
             }
 
             // 1. 转向目标路径点
-            await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
+            await RotateToTargetAsync(gamepad, map, target, mapName, mapMatchMethod, ct);
 
             // 2. 朝正前方持续推杆，高频识别位置直到接近目标
             for (var i = 0; i < 2000 && !ct.IsCancellationRequested; i++)
@@ -173,7 +171,7 @@ public static class GamepadNavigator
                         Navigation.Reset();
                     }
 
-                    await RotateToTargetAsync(gamepad, imageWaypoint, mapName, mapMatchMethod, ct);
+                    await RotateToTargetAsync(gamepad, map, target, mapName, mapMatchMethod, ct);
                     increaseCount = 0;
                     sameCount = 0;
                     lastDistance = double.MaxValue;
@@ -206,7 +204,8 @@ public static class GamepadNavigator
     /// </summary>
     private static async Task RotateToTargetAsync(
         GamepadInputBackend gamepad,
-        Waypoint imageWaypoint,
+        ISceneMap map,
+        Waypoint target,
         string mapName,
         string mapMatchMethod,
         CancellationToken ct)
@@ -225,21 +224,33 @@ public static class GamepadNavigator
                 continue;
             }
 
-            var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
+            var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+            if (gamePosition is null)
+            {
+                await TaskControl.Delay(50, ct);
+                continue;
+            }
+
+            // 图像坐标与游戏坐标的 x/y 都相反：
+            // 游戏 x 增大 = 图像向左，游戏 y 增大 = 图像向上
+            var imageDx = -(target.X - gamePosition.Value.X);
+            var imageDy = -(target.Y - gamePosition.Value.Y);
+            var targetOrientation = NormalizeAngle(Math.Atan2(imageDy, imageDx) * 180.0 / Math.PI);
+
             var heading = CameraOrientation.Compute(ra.SrcMat);
             var delta = NormalizeAngle(targetOrientation - heading);
 
             if (Math.Abs(delta) < 5)
             {
                 Logger.LogInformation(
-                    "手柄移动：已对准目标，朝向 {Heading:F1}°，目标方位 {Target:F1}°",
-                    heading, targetOrientation);
+                    "手柄移动：已对准目标，游戏坐标({X:F1},{Y:F1})，朝向 {Heading:F1}°，目标方位 {Target:F1}°",
+                    gamePosition.Value.X, gamePosition.Value.Y, heading, targetOrientation);
                 return;
             }
 
             Logger.LogInformation(
-                "手柄移动：转向 朝向 {Heading:F1}° 目标 {Target:F1}° 夹角 {Delta:F1}°",
-                heading, targetOrientation, delta);
+                "手柄移动：转向 游戏坐标({X:F1},{Y:F1})，朝向 {Heading:F1}°，目标方位 {Target:F1}°，夹角 {Delta:F1}°",
+                gamePosition.Value.X, gamePosition.Value.Y, heading, targetOrientation, delta);
 
             // 屏幕角度顺时针为正，右摇杆向右也是顺时针
             gamepad.TurnByAngle(delta);
