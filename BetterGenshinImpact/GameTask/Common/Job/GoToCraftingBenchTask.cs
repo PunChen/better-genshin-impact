@@ -261,7 +261,7 @@ public class GoToCraftingBenchTask
                     task.Info.MapName,
                     task.Info.MapMatchMethod,
                     ct,
-                    timeoutSeconds: 30,
+                    timeoutSeconds: 240,
                     stopCondition: ra => Bv.FindFAndPress(ra, text: this.craftLocalizedString));
             }
             catch (OperationCanceledException)
