@@ -35,8 +35,8 @@ public static class GamepadNavigator
     private const double FarDistance = 20;
     private const double NearDistance = 8;
     private const int MaxAlignAttempts = 25;
-    private const int NudgeMs = 220;
-    private const double NudgeMagnitude = 0.45;
+    private const int NudgeMs = 500;
+    private const double NudgeMagnitude = 1.0;
 
     public static async Task<GamepadMoveOutcome> MoveToAsync(
         Waypoint target,
@@ -216,8 +216,15 @@ public static class GamepadNavigator
             var moved = Math.Sqrt(dx * dx + dy * dy);
             if (moved < 1)
             {
-                Logger.LogWarning("手柄移动：轻推位移过小（{Moved:F1}），重试", moved);
+                Logger.LogWarning(
+                    "手柄移动：轻推位移过小（{Moved:F1}）C0=({X0:F1},{Y0:F1}) C1=({X1:F1},{Y1:F1})，重试",
+                    moved, c0.Value.X, c0.Value.Y, c1.Value.X, c1.Value.Y);
                 continue;
+            }
+
+            if (Distance(c1.Value, targetGame) < ArriveDistance)
+            {
+                return (c1, true);
             }
 
             // 实际移动方向
