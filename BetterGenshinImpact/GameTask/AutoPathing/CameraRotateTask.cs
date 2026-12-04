@@ -55,7 +55,15 @@ public class CameraRotateTask(CancellationToken ct)
             // 半推短脉冲：满推一次会转过约 180°，改为小步闭环修正
             var turn = -diff;
             var duration = Math.Clamp((int)(Math.Abs(turn) * 0.6), 20, 80);
-            gamepad.SetRightStick(Math.Sign(turn) * 0.35, 0, duration);
+            var stickX = Math.Sign(turn) * 0.35;
+            gamepad.SetRightStick(stickX, 0, duration);
+
+            // 调试日志：记录转向前后检测到的角度，确认右摇杆是否真的改变了朝向
+            using var afterScreen = CaptureToRectArea();
+            var afterCao = CameraOrientation.Compute(afterScreen.SrcMat);
+            Logger.LogInformation(
+                "手柄转向日志：前 {Before:F1}°，目标 {Target:F1}°，diff {Diff:F1}°，右摇杆 X={StickX:F2}，时长 {Duration}ms，后 {After:F1}°",
+                cao, targetOrientation, diff, stickX, duration, afterCao);
             return diff;
         }
 
