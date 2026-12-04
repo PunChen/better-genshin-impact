@@ -1,6 +1,7 @@
 using BetterGenshinImpact.Core.Input.Backends.Gamepad;
 using BetterGenshinImpact.GameTask.Model.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
+using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
 
@@ -51,8 +52,20 @@ public sealed class MapAssets
     /// 裁剪小地图并归一化到 <see cref="MiniMapReferenceSize"/>，供小地图预处理/模板匹配使用。
     /// 手柄模式的小地图区域比参考尺寸小，必须缩放，否则中心区域和特征尺度都会对不上。
     /// </summary>
+    private static string? _lastMiniMapLog;
+
     public Mat GetMiniMapMat(Mat source)
     {
+        var logKey = $"{GamepadMode.Enabled}|{MimiMapRect}|{source.Width}x{source.Height}";
+        if (logKey != _lastMiniMapLog)
+        {
+            _lastMiniMapLog = logKey;
+            BetterGenshinImpact.GameTask.Common.TaskControl.Logger.LogInformation(
+                "小地图裁剪: gamepad={Gamepad} rect=({X},{Y},{W},{H}) scale={Scale:F3} source={SW}x{SH}",
+                GamepadMode.Enabled, MimiMapRect.X, MimiMapRect.Y, MimiMapRect.Width, MimiMapRect.Height,
+                MiniMapNormalizeScale, source.Width, source.Height);
+        }
+
         using var crop = new Mat(source, MimiMapRect);
         if (crop.Width == MiniMapReferenceSize && crop.Height == MiniMapReferenceSize)
         {
