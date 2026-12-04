@@ -153,17 +153,19 @@ public static class GamepadNavigator
         }
 
         // 5. P 点：左摇杆横移完成 90° 视角转向
-        // 即使 CP<=2（P 与 C 重合）也要做横移，保证进入 RS 归位前视角已转 90°
-        var ptScreenX = targetGame.X - pGame.X;
-        var ptScreenY = -(targetGame.Y - pGame.Y);
-        var cross = ux * ptScreenY - uy * ptScreenX;
-        var strafeDir = cross > 0 ? 1.0 : -1.0;
+        if (hasForwardLeg)
+        {
+            var ptScreenX = targetGame.X - pGame.X;
+            var ptScreenY = -(targetGame.Y - pGame.Y);
+            var cross = ux * ptScreenY - uy * ptScreenX;
+            var strafeDir = cross > 0 ? 1.0 : -1.0;
 
-        Logger.LogInformation("手柄移动：P 点横移 90°，方向 {Dir}", strafeDir > 0 ? "左" : "右");
-        gamepad.HoldLeftStick(strafeDir * 0.45, 0);
-        await TaskControl.Delay(250, ct);
-        gamepad.ReleaseLeftStick();
-        await TaskControl.Delay(100, ct);
+            Logger.LogInformation("手柄移动：P 点横移 90°，方向 {Dir}", strafeDir > 0 ? "左" : "右");
+            gamepad.HoldLeftStick(strafeDir * 0.45, 0);
+            await TaskControl.Delay(250, ct);
+            gamepad.ReleaseLeftStick();
+            await TaskControl.Delay(100, ct);
+        }
 
         // 6. 按 RS 归位（不是右摇杆轴转向）
         Logger.LogInformation("手柄移动：按下 RS 归位");
