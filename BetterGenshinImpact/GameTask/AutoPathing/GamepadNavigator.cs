@@ -79,9 +79,7 @@ public static class GamepadNavigator
                 throw new Exception("手柄模式：当前位置转换失败");
             }
 
-            var targetImage = map.ConvertGenshinMapCoordinatesToImageCoordinates(
-                new Point2f((float)target.X, (float)target.Y));
-            var currentImage = position;
+            var targetGame = new Point2f((float)target.X, (float)target.Y);
 
             float arrowAngle;
             using (var screen = TaskControl.CaptureToRectArea())
@@ -102,49 +100,50 @@ public static class GamepadNavigator
             var ux = Math.Cos(rad);
             var uy = Math.Sin(rad);
 
+            // 游戏坐标 → 小地图屏幕方向：x 向东为正，y 向北为正
+            // 小地图屏幕 y 向下，所以屏幕方向为 (dx, -dy)
+            var targetScreenX = targetGame.X - currentGame.Value.X;
+            var targetScreenY = -(targetGame.Y - currentGame.Value.Y);
+
             // 3. 计算直角顶点 P：T 在 θ 方向上的投影
-            var dx = targetImage.X - currentImage.X;
-            var dy = targetImage.Y - currentImage.Y;
-            var cpLength = dx * ux + dy * uy;
-            var pImage = new Point2f(
-                (float)(currentImage.X + cpLength * ux),
-                (float)(currentImage.Y + cpLength * uy));
+            var cpLength = targetScreenX * ux + targetScreenY * uy;
+            var pGame = new Point2f(
+                (float)(currentGame.Value.X + cpLength * ux),
+                (float)(currentGame.Value.Y - cpLength * uy));
 
             Logger.LogInformation(
                 "手柄移动：C=({CX:F1},{CY:F1}) T=({TX:F1},{TY:F1}) θ={Angle:F1}° P=({PX:F1},{PY:F1}) CP={CP:F1}",
-                currentGame.Value.X, currentGame.Value.Y, target.X, target.Y,
-                arrowAngle, pImage.X, pImage.Y, cpLength);
+                currentGame.Value.X, currentGame.Value.Y, targetGame.X, targetGame.Y,
+                arrowAngle, pGame.X, pGame.Y, cpLength);
 
             // 4. C → P
-            var pGame = currentGame.Value;
             if (cpLength > 2)
             {
-                var convertedP = map.ConvertImageCoordinatesToGenshinMapCoordinates(pImage);
-                if (convertedP is not null)
+                var walk = await WalkForwardAsync(
+                    gamepad, currentGame.Value, pGame, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
+                    stopCondition);
+                if (walk != GamepadMoveOutcome.Failed)
                 {
-                    pGame = convertedP.Value;
-                    var walk = await WalkForwardAsync(
-                        gamepad, currentGame.Value, pGame, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
-                        stopCondition);
-                    if (walk != GamepadMoveOutcome.Failed)
-                    {
-                        return walk;
-                    }
+                    return walk;
                 }
             }
 
             // 5. P 点：判断目标在左/右，横移完成 90° 视角转向
-            var cross = ux * (targetImage.Y - pImage.Y) - uy * (targetImage.X - pImage.X);
+            var ptScreenX = targetGame.X - pGame.X;
+            var ptScreenY = -(targetGame.Y - pGame.Y);
+            var cross = ux * ptScreenY - uy * ptScreenX;
             var strafeDir = cross > 0 ? 1.0 : -1.0; // 左/右
-            Logger.LogInformation("手柄移动：P 点横移 90°，方向 {Dir}", strafeDir > 0 ? "左" : "右");
 
-            gamepad.HoldLeftStick(strafeDir * 0.45, 0);
-            await TaskControl.Delay(250, ct);
-            gamepad.ReleaseLeftStick();
+            if (cpLength > 2)
+            {
+                Logger.LogInformation("手柄移动：P 点横移 90°，方向 {Dir}", strafeDir > 0 ? "左" : "右");
+                gamepad.HoldLeftStick(strafeDir * 0.45, 0);
+                await TaskControl.Delay(250, ct);
+                gamepad.ReleaseLeftStick();
+            }
 
             // 6. 右摇杆归正到 P → T 方向
-            var ptBearing = NormalizeAngle(
-                Math.Atan2(targetImage.Y - pImage.Y, targetImage.X - pImage.X) * 180.0 / Math.PI);
+            var ptBearing = NormalizeAngle(Math.Atan2(ptScreenY, ptScreenX) * 180.0 / Math.PI);
             using (var screen = TaskControl.CaptureToRectArea())
             {
                 var heading = CameraOrientation.Compute(screen.SrcMat);
@@ -159,14 +158,8 @@ public static class GamepadNavigator
             }
 
             // 7. P → T
-            var finalGame = map.ConvertImageCoordinatesToGenshinMapCoordinates(targetImage);
-            if (finalGame is null)
-            {
-                throw new Exception("手柄模式：目标点转换失败");
-            }
-
             return await WalkForwardAsync(
-                gamepad, pGame, finalGame.Value, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
+                gamepad, pGame, targetGame, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
                 stopCondition);
         }
         finally
