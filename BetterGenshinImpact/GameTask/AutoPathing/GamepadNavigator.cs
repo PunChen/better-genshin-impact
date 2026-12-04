@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
@@ -8,6 +7,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Fischless.WindowsInput.Gamepad;
 using Microsoft.Extensions.Logging;
@@ -25,16 +25,13 @@ public enum GamepadMoveOutcome
 
 /// <summary>
 /// C-P-T 直角折线移动：
-/// 1. 轻推左摇杆一小段，摆正角色朝向；
-/// 2. 识别三角标朝向 θ，把目标 T 投影到 θ 方向得到直角顶点 P；
-/// 3. C → P 直走；
-/// 4. P 点左摇杆横移，完成 90° 视角转向；
-/// 5. 按 RS 归位；
-/// 6. P → T 直走。
+/// 轻推摆正 → 三角标 θ → 投影得到 P → C→P → 横移 90° → RS 归位 → P 作为新 C 递归。
 /// 全程不使用右摇杆轴转动视角。
 /// </summary>
 public static class GamepadNavigator
 {
+    private const int MaxCptDepth = 3;
+
     public static async Task<GamepadMoveOutcome> MoveToAsync(
         Waypoint target,
         string mapName,
@@ -52,7 +49,6 @@ public static class GamepadNavigator
 
         var targetGame = new Point2f((float)target.X, (float)target.Y);
 
-        // 0. 已经到达目标点则直接结束
         using (var initialScreen = TaskControl.CaptureToRectArea())
         {
             var initialPosition = Navigation.GetPosition(initialScreen, mapName, mapMatchMethod);
@@ -74,10 +70,30 @@ public static class GamepadNavigator
             }
         }
 
-        // 1. 轻推一小段，摆正角色朝向
-        await NudgeForwardAsync(gamepad, ct);
+        return await RunCptAsync(
+            gamepad, map, targetGame, 0, true, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+    }
 
-        // 2. 识别当前位置与三角标朝向
+    /// <summary>
+    /// 执行一次 C-P-T；到达 P 后把 P 当作新的 C 递归，最多 3 层。
+    /// </summary>
+    private static async Task<GamepadMoveOutcome> RunCptAsync(
+        GamepadInputBackend gamepad,
+        ISceneMap map,
+        Point2f targetGame,
+        int depth,
+        bool nudge,
+        string mapName,
+        string mapMatchMethod,
+        CancellationToken ct,
+        int timeoutSeconds,
+        Func<ImageRegion, bool>? stopCondition)
+    {
+        if (nudge)
+        {
+            await NudgeForwardAsync(gamepad, ct);
+        }
+
         Point2f currentGame;
         float arrowAngle;
         using (var screen = TaskControl.CaptureToRectArea())
@@ -90,13 +106,13 @@ public static class GamepadNavigator
 
             if (position == default)
             {
-                throw new Exception("手柄模式：当前位置识别失败");
+                return GamepadMoveOutcome.Failed;
             }
 
             var converted = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
             if (converted is null)
             {
-                throw new Exception("手柄模式：当前位置转换失败");
+                return GamepadMoveOutcome.Failed;
             }
 
             currentGame = converted.Value;
@@ -109,31 +125,44 @@ public static class GamepadNavigator
 
         if (arrowAngle < 0)
         {
-            throw new Exception("手柄模式：三角标朝向识别失败");
+            return GamepadMoveOutcome.Failed;
+        }
+
+        // 已经到 T
+        if (Distance(currentGame, targetGame) < 3)
+        {
+            return GamepadMoveOutcome.Arrived;
         }
 
         var rad = arrowAngle * Math.PI / 180.0;
         var ux = Math.Cos(rad);
         var uy = Math.Sin(rad);
 
-        // 小地图屏幕坐标：x 向东为正，y 向北为正；屏幕 y 向下
+        // 小地图屏幕方向：x 向东为正，y 向北为正；屏幕 y 向下
         var targetScreenX = targetGame.X - currentGame.X;
         var targetScreenY = -(targetGame.Y - currentGame.Y);
 
-        // 3. 计算直角顶点 P：T 在 θ 方向上的投影
         var cpLength = targetScreenX * ux + targetScreenY * uy;
         var pGame = new Point2f(
             (float)(currentGame.X + cpLength * ux),
             (float)(currentGame.Y - cpLength * uy));
 
         Logger.LogInformation(
-            "手柄移动：C=({CX:F1},{CY:F1}) T=({TX:F1},{TY:F1}) θ={Angle:F1}° P=({PX:F1},{PY:F1}) CP={CP:F1}",
+            "手柄移动：C=({CX:F1},{CY:F1}) T=({TX:F1},{TY:F1}) θ={Angle:F1}° P=({PX:F1},{PY:F1}) CP={CP:F1} depth={Depth}",
             currentGame.X, currentGame.Y, targetGame.X, targetGame.Y,
-            arrowAngle, pGame.X, pGame.Y, cpLength);
+            arrowAngle, pGame.X, pGame.Y, cpLength, depth);
+
+        // 递归深度到顶，或 P 与 C 重合：直接走 T
+        if (depth >= MaxCptDepth || Math.Abs(cpLength) <= 2)
+        {
+            Logger.LogInformation("手柄移动：结束直角折线，直接走向 T");
+            return await WalkForwardAsync(
+                gamepad, currentGame, targetGame, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+        }
 
         var hasForwardLeg = cpLength > 2;
 
-        // 4. C → P
+        // C → P
         if (hasForwardLeg)
         {
             var toP = await WalkForwardAsync(
@@ -148,11 +177,9 @@ public static class GamepadNavigator
             {
                 return GamepadMoveOutcome.Failed;
             }
-
-            // toP == Arrived：只代表到达 P，继续执行 P 点转向和 P→T
         }
 
-        // 5. P 点：左摇杆横移完成 90° 视角转向
+        // P 点：左摇杆横移 90°
         if (hasForwardLeg)
         {
             var ptScreenX = targetGame.X - pGame.X;
@@ -167,19 +194,16 @@ public static class GamepadNavigator
             await TaskControl.Delay(100, ct);
         }
 
-        // 6. 按 RS 归位（不是右摇杆轴转向）
+        // RS 归位
         Logger.LogInformation("手柄移动：按下 RS 归位");
         gamepad.PressButton(GamepadButton.RightThumb, 100);
         await TaskControl.Delay(200, ct);
 
-        // 7. P → T
-        return await WalkForwardAsync(
-            gamepad, pGame, targetGame, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+        // 把 P（或当前点）当作新的 C，继续 C-P-T
+        return await RunCptAsync(
+            gamepad, map, targetGame, depth + 1, false, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
     }
 
-    /// <summary>
-    /// 左摇杆轻推 300ms，摆正角色朝向。
-    /// </summary>
     private static async Task NudgeForwardAsync(GamepadInputBackend gamepad, CancellationToken ct)
     {
         gamepad.HoldLeftStick(0, 0.45);
@@ -188,9 +212,6 @@ public static class GamepadNavigator
         await TaskControl.Delay(150, ct);
     }
 
-    /// <summary>
-    /// 左摇杆直走，直到到达目标点、从目标旁边经过或越过目标。
-    /// </summary>
     private static async Task<GamepadMoveOutcome> WalkForwardAsync(
         GamepadInputBackend gamepad,
         Point2f startGame,
@@ -206,7 +227,7 @@ public static class GamepadNavigator
         var leftStickHeld = false;
         var minDistance = double.MaxValue;
         var lastRecord = DateTime.UtcNow;
-        var prevPositions = new List<Point2f>();
+        var prevPositions = new System.Collections.Generic.List<Point2f>();
 
         var segDx = targetGame.X - startGame.X;
         var segDy = targetGame.Y - startGame.Y;
@@ -255,13 +276,10 @@ public static class GamepadNavigator
 
                 if (distance < 3)
                 {
-                    Logger.LogInformation("手柄移动：到达目标点，距离 {D:F1}", distance);
                     return GamepadMoveOutcome.Arrived;
                 }
 
                 minDistance = Math.Min(minDistance, distance);
-
-                // 从目标旁边经过：先接近后又变远
                 if (distance > minDistance + 2 && minDistance < 10)
                 {
                     Logger.LogInformation(
@@ -270,7 +288,6 @@ public static class GamepadNavigator
                     return GamepadMoveOutcome.Arrived;
                 }
 
-                // 越过目标：沿起点→目标方向的投影超过段长
                 if (segLength > 1)
                 {
                     var along = ((game.Value.X - startGame.X) * segDx +
@@ -284,7 +301,6 @@ public static class GamepadNavigator
                     }
                 }
 
-                // 卡死：每秒记录一次，连续 8 次位移小于 3
                 if ((DateTime.UtcNow - lastRecord).TotalMilliseconds > 1000)
                 {
                     lastRecord = DateTime.UtcNow;
@@ -309,12 +325,6 @@ public static class GamepadNavigator
                 if ((DateTime.UtcNow - startedAt).TotalSeconds > timeoutSeconds)
                 {
                     throw new Exception($"手柄模式：直走超时（距离 {distance:F1}）");
-                }
-
-                if (!leftStickHeld)
-                {
-                    gamepad.HoldLeftStick(0, 1.0);
-                    leftStickHeld = true;
                 }
 
                 await TaskControl.Delay(50, ct);
