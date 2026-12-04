@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Input.Backends.Gamepad;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -69,8 +70,22 @@ public static class GamepadNavigator
                 }
             }
 
-            var targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
-            await rotateTask.WaitUntilRotatedTo(targetOrientation, 5);
+            if (position == default)
+            {
+                throw new Exception("手柄模式：初始位置识别失败");
+            }
+
+            var initialGamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+            if (initialGamePosition is null)
+            {
+                throw new Exception("手柄模式：初始位置转换失败");
+            }
+
+            // 目标角度按 0~359 逆时针（0=东、90=北）计算
+            var targetCcw = GetCcwBearing(target, initialGamePosition.Value);
+            // 转成小地图屏幕角度：0=东、90=南（y 向下）
+            var targetScreen = Normalize360(360.0 - targetCcw);
+            await rotateTask.WaitUntilRotatedTo((int)Math.Round(targetScreen), 5);
 
             // 键鼠：按下 W，一直走
             gamepad.HoldLeftStick(0, 1.0);
@@ -112,16 +127,28 @@ public static class GamepadNavigator
                     continue;
                 }
 
+                var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+                if (gamePosition is null)
+                {
+                    await TaskControl.Delay(50, ct);
+                    continue;
+                }
+
+                // 目标角度：0~359，逆时针（0=东、90=北）
+                var frameTargetCcw = GetCcwBearing(target, gamePosition.Value);
+                // 小地图屏幕角度：0=东、90=南（y 向下）
+                var frameTargetScreen = Normalize360(360.0 - frameTargetCcw);
+
                 var distance = Navigation.GetDistance(imageWaypoint, position);
                 if (i % 20 == 0)
                 {
-                    var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
-                    if (gamePosition is not null)
-                    {
-                        Logger.LogInformation(
-                            "手柄移动：游戏坐标({X:F1},{Y:F1})，JSON目标({TX:F1},{TY:F1})，图像距离 {Distance:F1}",
-                            gamePosition.Value.X, gamePosition.Value.Y, target.X, target.Y, distance);
-                    }
+                    var headingScreen = CameraOrientation.Compute(screen.SrcMat);
+                    var headingCcw = Normalize360(360.0 - headingScreen);
+                    var angleDelta = NormalizeAngle(frameTargetCcw - headingCcw);
+                    Logger.LogInformation(
+                        "手柄移动：游戏坐标({X:F1},{Y:F1})，JSON目标({TX:F1},{TY:F1})，目标角度 {Target:F1}°，当前角度 {Heading:F1}°，偏差 {Delta:F1}°，图像距离 {Distance:F1}",
+                        gamePosition.Value.X, gamePosition.Value.Y, target.X, target.Y,
+                        frameTargetCcw, headingCcw, angleDelta, distance);
                 }
 
                 // 键鼠：距离 <4 到达
@@ -168,8 +195,13 @@ public static class GamepadNavigator
                                 retryPosition = Navigation.GetPositionStable(retryScreen, mapName, mapMatchMethod);
                             }
 
-                            var retryOrientation = Navigation.GetTargetOrientation(imageWaypoint, retryPosition);
-                            await rotateTask.WaitUntilRotatedTo(retryOrientation, 5);
+                            var retryGamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(retryPosition);
+                            if (retryGamePosition is not null)
+                            {
+                                var retryCcw = GetCcwBearing(target, retryGamePosition.Value);
+                                var retryScreenAngle = Normalize360(360.0 - retryCcw);
+                                await rotateTask.WaitUntilRotatedTo((int)Math.Round(retryScreenAngle), 5);
+                            }
                             prevPositions.Clear();
                             beyondAngleCount = 0;
                             beyondAngleStartTime = DateTime.MinValue;
@@ -178,9 +210,8 @@ public static class GamepadNavigator
                     }
                 }
 
-                // 键鼠：每帧 RotateToApproach
-                targetOrientation = Navigation.GetTargetOrientation(imageWaypoint, position);
-                var diff = rotateTask.RotateToApproach(targetOrientation, screen);
+                // 键鼠：每帧 RotateToApproach（传入屏幕角度，内部仍用白色扇形）
+                var diff = rotateTask.RotateToApproach((float)frameTargetScreen, screen);
 
                 // 键鼠：偏角 >5° 持续 2 秒时松 W 站定转向
                 if ((DateTime.UtcNow - moveStartTime).TotalSeconds > 2 && i >= 5)
@@ -202,9 +233,9 @@ public static class GamepadNavigator
                     if (beyondAngleCount >= 3 &&
                         (DateTime.UtcNow - beyondAngleStartTime).TotalSeconds > 2)
                     {
-                        Logger.LogInformation("手柄移动：偏角过大，站定转向 {Target:F1}°", targetOrientation);
+                        Logger.LogInformation("手柄移动：偏角过大，站定转向 {Target:F1}°", frameTargetScreen);
                         ReleaseMove(gamepad, ref leftStickHeld);
-                        await rotateTask.WaitUntilRotatedTo(targetOrientation, 2);
+                        await rotateTask.WaitUntilRotatedTo((int)Math.Round(frameTargetScreen), 2);
                         gamepad.HoldLeftStick(0, 1.0);
                         leftStickHeld = true;
                         beyondAngleCount = 0;
@@ -233,5 +264,35 @@ public static class GamepadNavigator
 
         gamepad.ReleaseLeftStick();
         leftStickHeld = false;
+    }
+
+    /// <summary>
+    /// 游戏坐标目标角度：0~359，逆时针（0=东、90=北）。
+    /// </summary>
+    private static double GetCcwBearing(Waypoint target, Point2f gamePosition)
+    {
+        var dx = target.X - gamePosition.X;
+        var dy = target.Y - gamePosition.Y;
+        return Normalize360(Math.Atan2(dy, dx) * 180.0 / Math.PI);
+    }
+
+    private static double Normalize360(double angle)
+    {
+        angle %= 360.0;
+        if (angle < 0)
+        {
+            angle += 360.0;
+        }
+        return angle;
+    }
+
+    private static double NormalizeAngle(double angle)
+    {
+        var normalized = Math.IEEERemainder(angle, 360.0);
+        if (normalized <= -180.0)
+        {
+            normalized += 360.0;
+        }
+        return normalized;
     }
 }
