@@ -125,9 +125,13 @@ public static class GamepadNavigator
                 if (cameraOrientation >= 0)
                 {
                     var diff = NormalizeAngle(targetOrientation - cameraOrientation);
-                    if (Math.Abs(diff) > 1)
+                    var abs = Math.Abs(diff);
+                    if (abs > 2)
                     {
-                        var magnitude = Math.Clamp(Math.Abs(diff) / 90.0, 0.08, 0.40);
+                        var magnitude =
+                            abs > 90 ? 0.90 :
+                            abs > 30 ? 0.70 :
+                            abs > 5 ? 0.50 : 0.30;
                         gamepad.HoldRightStick(Math.Sign(diff) * magnitude, 0);
                     }
                     else

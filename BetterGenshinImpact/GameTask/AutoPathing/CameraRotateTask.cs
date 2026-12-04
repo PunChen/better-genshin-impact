@@ -52,18 +52,25 @@ public class CameraRotateTask(CancellationToken ct)
             // 手柄模式：鼠标移动会被忽略，改用右摇杆按角度转动视角
             Logger.LogDebug("手柄视角：当前 {Cao:F1}°，目标 {Target:F1}°，diff {Diff:F1}°",
                 cao, targetOrientation, diff);
-            // 半推短脉冲：满推一次会转过约 180°，改为小步闭环修正
+            // 逐帧连续修正：幅度按角度分档，模拟键鼠的 controlRatio
             var turn = -diff;
-            var duration = Math.Clamp((int)(Math.Abs(turn) * 0.6), 20, 80);
-            var stickX = Math.Sign(turn) * 0.35;
-            gamepad.SetRightStick(stickX, 0, duration);
+            var abs = Math.Abs(turn);
+            if (abs > 5)
+            {
+                var magnitude =
+                    abs > 90 ? 0.90 :
+                    abs > 30 ? 0.70 :
+                    abs > 5 ? 0.50 : 0.30;
+                gamepad.HoldRightStick(Math.Sign(turn) * magnitude, 0);
+            }
+            else
+            {
+                gamepad.ReleaseRightStick();
+            }
 
-            // 调试日志：记录转向前后检测到的角度，确认右摇杆是否真的改变了朝向
-            using var afterScreen = CaptureToRectArea();
-            var afterCao = CameraOrientation.Compute(afterScreen.SrcMat);
-            Logger.LogInformation(
-                "手柄转向日志：前 {Before:F1}°，目标 {Target:F1}°，diff {Diff:F1}°，右摇杆 X={StickX:F2}，时长 {Duration}ms，后 {After:F1}°",
-                cao, targetOrientation, diff, stickX, duration, afterCao);
+            Logger.LogDebug(
+                "手柄转向：前 {Before:F1}°，目标 {Target:F1}°，diff {Diff:F1}°",
+                cao, targetOrientation, diff);
             return diff;
         }
 
