@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
@@ -115,13 +116,15 @@ public static class GamepadNavigator
                 arrowAngle, pImage.X, pImage.Y, cpLength);
 
             // 4. C → P
+            var pGame = currentGame.Value;
             if (cpLength > 2)
             {
-                var pGame = map.ConvertImageCoordinatesToGenshinMapCoordinates(pImage);
-                if (pGame is not null)
+                var convertedP = map.ConvertImageCoordinatesToGenshinMapCoordinates(pImage);
+                if (convertedP is not null)
                 {
+                    pGame = convertedP.Value;
                     var walk = await WalkForwardAsync(
-                        gamepad, pGame.Value, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
+                        gamepad, currentGame.Value, pGame, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
                         stopCondition);
                     if (walk != GamepadMoveOutcome.Failed)
                     {
@@ -163,7 +166,7 @@ public static class GamepadNavigator
             }
 
             return await WalkForwardAsync(
-                gamepad, finalGame.Value, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
+                gamepad, pGame, finalGame.Value, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
                 stopCondition);
         }
         finally
@@ -188,6 +191,7 @@ public static class GamepadNavigator
     /// </summary>
     private static async Task<GamepadMoveOutcome> WalkForwardAsync(
         GamepadInputBackend gamepad,
+        Point2f startGame,
         Point2f targetGame,
         string mapName,
         string mapMatchMethod,
@@ -199,6 +203,12 @@ public static class GamepadNavigator
         var map = MapManager.GetMap(mapName, mapMatchMethod);
         gamepad.HoldLeftStick(0, 1.0);
         var leftStickHeld = true;
+        var minDistance = double.MaxValue;
+        var lastRecord = DateTime.UtcNow;
+        var prevPositions = new List<Point2f>();
+        var segDx = targetGame.X - startGame.X;
+        var segDy = targetGame.Y - startGame.Y;
+        var segLength = Math.Sqrt(segDx * segDx + segDy * segDy);
 
         for (var i = 0; i < 3000 && !ct.IsCancellationRequested; i++)
         {
@@ -239,10 +249,60 @@ public static class GamepadNavigator
                     game.Value.X, game.Value.Y, targetGame.X, targetGame.Y, distance);
             }
 
+            minDistance = Math.Min(minDistance, distance);
+
             if (distance < 3)
             {
                 ReleaseMove(gamepad, ref leftStickHeld);
                 return GamepadMoveOutcome.Arrived;
+            }
+
+            // 最近点判定：已经接近过目标又开始变远，视为从目标旁边经过
+            if (distance > minDistance + 2 && minDistance < 10)
+            {
+                Logger.LogInformation(
+                    "手柄移动：已从目标旁边经过，最近 {Min:F1}，当前 {D:F1}",
+                    minDistance, distance);
+                ReleaseMove(gamepad, ref leftStickHeld);
+                return GamepadMoveOutcome.Arrived;
+            }
+
+            // 沿线投影判定：沿 C→P 方向已经越过目标
+            if (segLength > 1)
+            {
+                var along = ((game.Value.X - startGame.X) * segDx +
+                             (game.Value.Y - startGame.Y) * segDy) / segLength;
+                if (along > segLength + 2)
+                {
+                    Logger.LogInformation(
+                        "手柄移动：已越过目标点，沿线 {Along:F1} > {Length:F1}",
+                        along, segLength);
+                    ReleaseMove(gamepad, ref leftStickHeld);
+                    return GamepadMoveOutcome.Arrived;
+                }
+            }
+
+            // 卡住判定：每秒记录一次位置，连续 8 次位移 <3 视为卡死
+            if ((DateTime.UtcNow - lastRecord).TotalMilliseconds > 1000)
+            {
+                lastRecord = DateTime.UtcNow;
+                prevPositions.Add(new Point2f(game.Value.X, game.Value.Y));
+                if (prevPositions.Count > 8)
+                {
+                    prevPositions.RemoveAt(0);
+                }
+
+                if (prevPositions.Count == 8)
+                {
+                    var dx = Math.Abs(prevPositions[^1].X - prevPositions[0].X);
+                    var dy = Math.Abs(prevPositions[^1].Y - prevPositions[0].Y);
+                    if (dx + dy < 3)
+                    {
+                        Logger.LogWarning("手柄移动：直走卡死，距离 {D:F1}", distance);
+                        ReleaseMove(gamepad, ref leftStickHeld);
+                        return GamepadMoveOutcome.Failed;
+                    }
+                }
             }
 
             if ((DateTime.UtcNow - startTime).TotalSeconds > timeoutSeconds)
