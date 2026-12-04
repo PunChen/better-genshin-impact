@@ -1,4 +1,4 @@
-﻿<UserControl x:Class="BetterGenshinImpact.View.Pages.KeyBindingsSettingsPage"
+<UserControl x:Class="BetterGenshinImpact.View.Pages.KeyBindingsSettingsPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
@@ -155,6 +155,15 @@
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
                         <ui:Button Command="{Binding TestGamepadConfirmCommand}"
                                    Content="{i18n:T 测试确认键}" />
+                        <ui:Button Command="{Binding TestGamepadTurn90Command}"
+                                   Content="{i18n:T 右摇杆 90°}"
+                                   Margin="8,0,0,0" />
+                        <ui:Button Command="{Binding TestGamepadTurn60Command}"
+                                   Content="{i18n:T 右摇杆 60°}"
+                                   Margin="8,0,0,0" />
+                        <ui:Button Command="{Binding TestGamepadTurn30Command}"
+                                   Content="{i18n:T 右摇杆 30°}"
+                                   Margin="8,0,0,0" />
                         <ui:Button Command="{Binding ResetGamepadBindingsCommand}"
                                    Content="{i18n:T 恢复默认}"
                                    Margin="8,0,0,0" />

@@ -352,6 +352,65 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
     }
 
     /// <summary>
+    /// 右摇杆单次转动测试：用于验证白色扇形检测是否跟随视角变化。
+    /// </summary>
+    [RelayCommand]
+    private void TestGamepadTurn90() => TestGamepadTurn(90);
+
+    [RelayCommand]
+    private void TestGamepadTurn60() => TestGamepadTurn(60);
+
+    [RelayCommand]
+    private void TestGamepadTurn30() => TestGamepadTurn(30);
+
+    private void TestGamepadTurn(int degrees)
+    {
+        if (!_gamepadConfig.Enabled)
+        {
+            GamepadStatus = "请先启用手柄模式";
+            return;
+        }
+
+        double? before = null;
+        try
+        {
+            using var ra = GameTask.Common.TaskControl.CaptureToRectArea();
+            before = GameTask.Common.Map.CameraOrientation.Compute(ra.SrcMat);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "测试右摇杆前识别朝向失败");
+        }
+
+        var ok = GamepadInputBackend.TestTurn(degrees, _gamepadConfig.TurnMillisecondsPerDegree, out var error);
+        if (!ok)
+        {
+            GamepadStatus = $"测试失败：{error ?? "虚拟手柄未连接，请确认已安装 ViGEmBus 驱动"}";
+            return;
+        }
+
+        double? after = null;
+        try
+        {
+            using var ra = GameTask.Common.TaskControl.CaptureToRectArea();
+            after = GameTask.Common.Map.CameraOrientation.Compute(ra.SrcMat);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "测试右摇杆后识别朝向失败");
+        }
+
+        if (before is not null && after is not null)
+        {
+            GamepadStatus = $"右摇杆 {degrees}°：前 {before:F1}° → 后 {after:F1}°，变化 {after - before:F1}°";
+        }
+        else
+        {
+            GamepadStatus = $"已发送右摇杆 {degrees}° 测试";
+        }
+    }
+
+    /// <summary>
     /// 测试确认键，便于确认虚拟手柄可用
     /// </summary>
     [RelayCommand]

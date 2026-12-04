@@ -146,6 +146,21 @@ public sealed class GamepadInputBackend : IInputBackend
     }
 
     /// <summary>
+    /// 设置页“测试按键”使用：测试右摇杆转动指定角度
+    /// </summary>
+    public static bool TestTurn(double degrees, double millisecondsPerDegree, out string? error)
+    {
+        if (Math.Abs(degrees) < 1)
+        {
+            error = "转动角度无效";
+            return false;
+        }
+
+        var duration = (int)Math.Clamp(Math.Abs(degrees) * Math.Max(1, millisecondsPerDegree), 30, 3000);
+        return TestStick(true, Math.Sign(degrees), 0, duration, out error);
+    }
+
+    /// <summary>
     /// 设置页“测试按键”使用：测试组合键（修饰键 + 按键）
     /// </summary>
     public static bool TestCombo(GamepadButton modifier, GamepadButton button, int durationMs, out string? error, int modifierHoldMs = 30)
