@@ -25,13 +25,12 @@ public enum GamepadMoveOutcome
 
 /// <summary>
 /// C-P-T 直角折线移动：
-/// 轻推摆正 → 三角标 θ → 投影得到 P → C→P → 横移 90° → RS 归位 → P 作为新 C 递归。
-/// 全程不使用右摇杆轴转动视角。
+/// 轻推摆正 → 三角标 θ → 投影得到 P → C→P → 横移 90° → RS 归位 → P→T。
+/// CP 为负时先用左摇杆反向移动，再按 RS 重置视野，然后重新计算一次 P。
+/// 不使用 CPT 递归，不使用右摇杆轴转向。
 /// </summary>
 public static class GamepadNavigator
 {
-    private const int MaxCptDepth = 3;
-
     public static async Task<GamepadMoveOutcome> MoveToAsync(
         Waypoint target,
         string mapName,
@@ -49,124 +48,95 @@ public static class GamepadNavigator
 
         var targetGame = new Point2f((float)target.X, (float)target.Y);
 
-        using (var initialScreen = TaskControl.CaptureToRectArea())
+        // 0. 已到达
+        var initial = await DetectPositionAsync(map, mapName, mapMatchMethod);
+        if (initial is not null && Distance(initial.Value, targetGame) < 3)
         {
-            var initialPosition = Navigation.GetPosition(initialScreen, mapName, mapMatchMethod);
-            if (initialPosition == default)
-            {
-                initialPosition = Navigation.GetPositionStable(initialScreen, mapName, mapMatchMethod);
-            }
-
-            if (initialPosition != default)
-            {
-                var initialGame = map.ConvertImageCoordinatesToGenshinMapCoordinates(initialPosition);
-                if (initialGame is not null && Distance(initialGame.Value, targetGame) < 3)
-                {
-                    Logger.LogInformation(
-                        "手柄移动：已在目标附近，游戏坐标({X:F1},{Y:F1})",
-                        initialGame.Value.X, initialGame.Value.Y);
-                    return GamepadMoveOutcome.Arrived;
-                }
-            }
+            Logger.LogInformation(
+                "手柄移动：已在目标附近，游戏坐标({X:F1},{Y:F1})",
+                initial.Value.X, initial.Value.Y);
+            return GamepadMoveOutcome.Arrived;
         }
 
-        return await RunCptAsync(
-            gamepad, map, targetGame, 0, true, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
-    }
+        // 1. 轻推摆正
+        await NudgeForwardAsync(gamepad, ct);
 
-    /// <summary>
-    /// 执行一次 C-P-T；到达 P 后把 P 当作新的 C 递归，最多 3 层。
-    /// </summary>
-    private static async Task<GamepadMoveOutcome> RunCptAsync(
-        GamepadInputBackend gamepad,
-        ISceneMap map,
-        Point2f targetGame,
-        int depth,
-        bool nudge,
-        string mapName,
-        string mapMatchMethod,
-        CancellationToken ct,
-        int timeoutSeconds,
-        Func<ImageRegion, bool>? stopCondition)
-    {
-        if (nudge)
+        // 2. 识别 C 与 θ
+        var currentGame = await DetectPositionAsync(map, mapName, mapMatchMethod);
+        if (currentGame is null)
         {
-            await NudgeForwardAsync(gamepad, ct);
+            throw new Exception("手柄模式：当前位置识别失败");
         }
 
-        Point2f currentGame;
-        float arrowAngle;
-        using (var screen = TaskControl.CaptureToRectArea())
-        {
-            var position = Navigation.GetPosition(screen, mapName, mapMatchMethod);
-            if (position == default)
-            {
-                position = Navigation.GetPositionStable(screen, mapName, mapMatchMethod);
-            }
-
-            if (position == default)
-            {
-                return GamepadMoveOutcome.Failed;
-            }
-
-            var converted = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
-            if (converted is null)
-            {
-                return GamepadMoveOutcome.Failed;
-            }
-
-            currentGame = converted.Value;
-            arrowAngle = CameraOrientation.ComputeByMinimapArrow(screen.SrcMat);
-            if (arrowAngle < 0)
-            {
-                arrowAngle = CameraOrientation.Compute(screen.SrcMat);
-            }
-        }
-
+        var arrowAngle = await DetectArrowAngleAsync();
         if (arrowAngle < 0)
         {
-            return GamepadMoveOutcome.Failed;
-        }
-
-        // 已经到 T
-        if (Distance(currentGame, targetGame) < 3)
-        {
-            return GamepadMoveOutcome.Arrived;
+            throw new Exception("手柄模式：三角标朝向识别失败");
         }
 
         var rad = arrowAngle * Math.PI / 180.0;
         var ux = Math.Cos(rad);
         var uy = Math.Sin(rad);
 
-        // 小地图屏幕方向：x 向东为正，y 向北为正；屏幕 y 向下
-        var targetScreenX = targetGame.X - currentGame.X;
-        var targetScreenY = -(targetGame.Y - currentGame.Y);
-
-        var cpLength = targetScreenX * ux + targetScreenY * uy;
-        var pGame = new Point2f(
-            (float)(currentGame.X + cpLength * ux),
-            (float)(currentGame.Y - cpLength * uy));
+        var cp = ComputeCp(currentGame.Value, targetGame, ux, uy);
+        var pGame = ComputeP(currentGame.Value, cp, ux, uy);
 
         Logger.LogInformation(
-            "手柄移动：C=({CX:F1},{CY:F1}) T=({TX:F1},{TY:F1}) θ={Angle:F1}° P=({PX:F1},{PY:F1}) CP={CP:F1} depth={Depth}",
-            currentGame.X, currentGame.Y, targetGame.X, targetGame.Y,
-            arrowAngle, pGame.X, pGame.Y, cpLength, depth);
+            "手柄移动：C=({CX:F1},{CY:F1}) T=({TX:F1},{TY:F1}) θ={Angle:F1}° P=({PX:F1},{PY:F1}) CP={CP:F1}",
+            currentGame.Value.X, currentGame.Value.Y, targetGame.X, targetGame.Y,
+            arrowAngle, pGame.X, pGame.Y, cp);
 
-        // 递归深度到顶，或 P 与 C 重合：直接走 T
-        if (depth >= MaxCptDepth || Math.Abs(cpLength) <= 2)
+        // 3. CP 为负：左摇杆反向移动，直到 CP >= 0 或超时，然后 RS 重置视野
+        if (cp < 0)
         {
-            Logger.LogInformation("手柄移动：结束直角折线，直接走向 T");
-            return await WalkForwardAsync(
-                gamepad, currentGame, targetGame, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+            var reverseStart = DateTime.UtcNow;
+            while (cp < 0 && (DateTime.UtcNow - reverseStart).TotalSeconds < 2 && !ct.IsCancellationRequested)
+            {
+                gamepad.HoldLeftStick(0, -0.45);
+                await TaskControl.Delay(120, ct);
+                gamepad.ReleaseLeftStick();
+                await TaskControl.Delay(80, ct);
+
+                var moved = await DetectPositionAsync(map, mapName, mapMatchMethod);
+                if (moved is null)
+                {
+                    break;
+                }
+
+                currentGame = moved;
+                cp = ComputeCp(currentGame.Value, targetGame, ux, uy);
+                pGame = ComputeP(currentGame.Value, cp, ux, uy);
+
+                Logger.LogInformation(
+                    "手柄移动：CP 为负，反向移动后 C=({CX:F1},{CY:F1}) CP={CP:F1}",
+                    currentGame.Value.X, currentGame.Value.Y, cp);
+            }
+
+            Logger.LogInformation("手柄移动：按下 RS 重置视野");
+            gamepad.PressButton(GamepadButton.RightThumb, 100);
+            await TaskControl.Delay(200, ct);
+
+            // 重新识别一次朝向和 P
+            arrowAngle = await DetectArrowAngleAsync();
+            if (arrowAngle >= 0)
+            {
+                rad = arrowAngle * Math.PI / 180.0;
+                ux = Math.Cos(rad);
+                uy = Math.Sin(rad);
+                cp = ComputeCp(currentGame.Value, targetGame, ux, uy);
+                pGame = ComputeP(currentGame.Value, cp, ux, uy);
+                Logger.LogInformation(
+                    "手柄移动：RS 后重新计算 θ={Angle:F1}° P=({PX:F1},{PY:F1}) CP={CP:F1}",
+                    arrowAngle, pGame.X, pGame.Y, cp);
+            }
         }
 
-        var hasForwardLeg = cpLength > 2;
-
-        // C → P
+        // 4. C → P
+        var hasForwardLeg = cp > 2;
         if (hasForwardLeg)
         {
             var toP = await WalkForwardAsync(
-                gamepad, currentGame, pGame, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+                gamepad, currentGame.Value, pGame, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
 
             if (toP == GamepadMoveOutcome.Interacted)
             {
@@ -179,7 +149,7 @@ public static class GamepadNavigator
             }
         }
 
-        // P 点：左摇杆横移 90°
+        // 5. P 点横移 90°
         if (hasForwardLeg)
         {
             var ptScreenX = targetGame.X - pGame.X;
@@ -194,14 +164,59 @@ public static class GamepadNavigator
             await TaskControl.Delay(100, ct);
         }
 
-        // RS 归位
+        // 6. RS 归位
         Logger.LogInformation("手柄移动：按下 RS 归位");
         gamepad.PressButton(GamepadButton.RightThumb, 100);
         await TaskControl.Delay(200, ct);
 
-        // 把 P（或当前点）当作新的 C，继续 C-P-T
-        return await RunCptAsync(
-            gamepad, map, targetGame, depth + 1, false, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+        // 7. P → T（不再递归）
+        return await WalkForwardAsync(
+            gamepad, pGame, targetGame, mapName, mapMatchMethod, ct, timeoutSeconds, stopCondition);
+    }
+
+    private static async Task<Point2f?> DetectPositionAsync(
+        ISceneMap map, string mapName, string mapMatchMethod)
+    {
+        using var screen = TaskControl.CaptureToRectArea();
+        var position = Navigation.GetPosition(screen, mapName, mapMatchMethod);
+        if (position == default)
+        {
+            position = Navigation.GetPositionStable(screen, mapName, mapMatchMethod);
+        }
+
+        if (position == default)
+        {
+            return null;
+        }
+
+        return map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+    }
+
+    private static async Task<float> DetectArrowAngleAsync()
+    {
+        await TaskControl.Delay(50, CancellationToken.None);
+        using var screen = TaskControl.CaptureToRectArea();
+        var angle = CameraOrientation.ComputeByMinimapArrow(screen.SrcMat);
+        if (angle < 0)
+        {
+            angle = CameraOrientation.Compute(screen.SrcMat);
+        }
+
+        return angle;
+    }
+
+    private static double ComputeCp(Point2f current, Point2f target, double ux, double uy)
+    {
+        var screenX = target.X - current.X;
+        var screenY = -(target.Y - current.Y);
+        return screenX * ux + screenY * uy;
+    }
+
+    private static Point2f ComputeP(Point2f current, double cp, double ux, double uy)
+    {
+        return new Point2f(
+            (float)(current.X + cp * ux),
+            (float)(current.Y - cp * uy));
     }
 
     private static async Task NudgeForwardAsync(GamepadInputBackend gamepad, CancellationToken ct)
