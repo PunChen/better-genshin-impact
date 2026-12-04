@@ -164,6 +164,9 @@
                         <ui:Button Command="{Binding TestGamepadTurn30Command}"
                                    Content="{i18n:T 右摇杆 30°}"
                                    Margin="8,0,0,0" />
+                        <ui:Button Command="{Binding TestGamepadTurnRateCommand}"
+                                   Content="{i18n:T 测最大转向速率}"
+                                   Margin="8,0,0,0" />
                         <ui:Button Command="{Binding ResetGamepadBindingsCommand}"
                                    Content="{i18n:T 恢复默认}"
                                    Margin="8,0,0,0" />

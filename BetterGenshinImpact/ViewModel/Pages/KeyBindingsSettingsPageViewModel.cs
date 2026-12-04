@@ -363,6 +363,12 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
     [RelayCommand]
     private void TestGamepadTurn30() => TestGamepadTurn(30);
 
+    /// <summary>
+    /// 右摇杆最大推送 300ms，标定每毫秒转动角度。
+    /// </summary>
+    [RelayCommand]
+    private void TestGamepadTurnRate() => TestGamepadTurnDuration(300);
+
     private void TestGamepadTurn(int degrees)
     {
         if (!_gamepadConfig.Enabled)
@@ -382,7 +388,8 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
             _logger.LogDebug(e, "测试右摇杆前识别朝向失败");
         }
 
-        var ok = GamepadInputBackend.TestTurn(degrees, _gamepadConfig.TurnMillisecondsPerDegree, out var error);
+        var ok = GamepadInputBackend.TestTurn(
+            degrees, _gamepadConfig.TurnMillisecondsPerDegree, out var durationMs, out var error);
         if (!ok)
         {
             GamepadStatus = $"测试失败：{error ?? "虚拟手柄未连接，请确认已安装 ViGEmBus 驱动"}";
@@ -402,12 +409,86 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
 
         if (before is not null && after is not null)
         {
-            GamepadStatus = $"右摇杆 {degrees}°：前 {before:F1}° → 后 {after:F1}°，变化 {after - before:F1}°";
+            var delta = NormalizeAngleDelta(after.Value - before.Value);
+            var rate = Math.Abs(delta) / Math.Max(durationMs, 1);
+            GamepadStatus =
+                $"右摇杆 {degrees}°（最大推）：前 {before:F1}° → 后 {after:F1}°，变化 {delta:F1}°，时长 {durationMs}ms，速率 {rate:F3}°/ms（{1 / Math.Max(rate, 1e-6):F2}ms/°）";
+            _logger.LogInformation(
+                "手柄转向标定：角度 {Degrees}°，前 {Before:F1}°，后 {After:F1}°，变化 {Delta:F1}°，时长 {Duration}ms，速率 {Rate:F4}°/ms",
+                degrees, before, after, delta, durationMs, rate);
         }
         else
         {
             GamepadStatus = $"已发送右摇杆 {degrees}° 测试";
         }
+    }
+
+    private void TestGamepadTurnDuration(int durationMs)
+    {
+        if (!_gamepadConfig.Enabled)
+        {
+            GamepadStatus = "请先启用手柄模式";
+            return;
+        }
+
+        double? before = null;
+        try
+        {
+            using var ra = GameTask.Common.TaskControl.CaptureToRectArea();
+            before = GameTask.Common.Map.CameraOrientation.Compute(ra.SrcMat);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "标定右摇杆前识别朝向失败");
+        }
+
+        var ok = GamepadInputBackend.TestTurnDuration(durationMs, out var error);
+        if (!ok)
+        {
+            GamepadStatus = $"标定失败：{error ?? "虚拟手柄未连接，请确认已安装 ViGEmBus 驱动"}";
+            return;
+        }
+
+        double? after = null;
+        try
+        {
+            using var ra = GameTask.Common.TaskControl.CaptureToRectArea();
+            after = GameTask.Common.Map.CameraOrientation.Compute(ra.SrcMat);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "标定右摇杆后识别朝向失败");
+        }
+
+        if (before is not null && after is not null)
+        {
+            var delta = NormalizeAngleDelta(after.Value - before.Value);
+            var rate = Math.Abs(delta) / Math.Max(durationMs, 1);
+            GamepadStatus =
+                $"最大推 {durationMs}ms：前 {before:F1}° → 后 {after:F1}°，变化 {delta:F1}°，速率 {rate:F3}°/ms（{1 / Math.Max(rate, 1e-6):F2}ms/°）";
+            _logger.LogInformation(
+                "手柄转向标定：最大推 {Duration}ms，前 {Before:F1}°，后 {After:F1}°，变化 {Delta:F1}°，速率 {Rate:F4}°/ms",
+                durationMs, before, after, delta, rate);
+        }
+        else
+        {
+            GamepadStatus = $"已发送最大推 {durationMs}ms 标定";
+        }
+    }
+
+    private static double NormalizeAngleDelta(double delta)
+    {
+        delta %= 360.0;
+        if (delta > 180.0)
+        {
+            delta -= 360.0;
+        }
+        else if (delta < -180.0)
+        {
+            delta += 360.0;
+        }
+
+        return delta;
     }
 
     /// <summary>
