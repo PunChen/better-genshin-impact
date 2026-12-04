@@ -49,7 +49,6 @@ public static class GamepadNavigator
             throw new Exception("手柄模式：未找到手柄输入后端");
         }
 
-        var rotateTask = new CameraRotateTask(ct);
         var moveStartTime = DateTime.UtcNow;
         var lastPositionRecord = DateTime.UtcNow;
         var prevPositions = new List<Point2f>();
@@ -85,7 +84,20 @@ public static class GamepadNavigator
             var targetCcw = GetCcwBearing(target, initialGamePosition.Value);
             // 转成小地图屏幕角度：0=东、90=南（y 向下）
             var targetScreen = Normalize360(360.0 - targetCcw);
-            await rotateTask.WaitUntilRotatedTo((int)Math.Round(targetScreen), 5);
+
+            // 开环转向：当前角与目标角的差 × 标定常数
+            using (var turnScreen = TaskControl.CaptureToRectArea())
+            {
+                var heading = CameraOrientation.Compute(turnScreen.SrcMat);
+                var turnDelta = NormalizeAngle(targetScreen - heading);
+                Logger.LogInformation(
+                    "手柄移动：起步开环转向 当前 {Heading:F1}° 目标 {Target:F1}° 偏差 {Delta:F1}°",
+                    heading, targetScreen, turnDelta);
+                if (Math.Abs(turnDelta) > 1)
+                {
+                    gamepad.TurnByAngle(turnDelta);
+                }
+            }
 
             // 键鼠：按下 W，一直走
             gamepad.HoldLeftStick(0, 1.0);
@@ -200,7 +212,12 @@ public static class GamepadNavigator
                             {
                                 var retryCcw = GetCcwBearing(target, retryGamePosition.Value);
                                 var retryScreenAngle = Normalize360(360.0 - retryCcw);
-                                await rotateTask.WaitUntilRotatedTo((int)Math.Round(retryScreenAngle), 5);
+                                var retryHeading = CameraOrientation.Compute(retryScreen.SrcMat);
+                                var retryDelta = NormalizeAngle(retryScreenAngle - retryHeading);
+                                if (Math.Abs(retryDelta) > 1)
+                                {
+                                    gamepad.TurnByAngle(retryDelta);
+                                }
                             }
                             prevPositions.Clear();
                             beyondAngleCount = 0;
@@ -210,36 +227,17 @@ public static class GamepadNavigator
                     }
                 }
 
-                // 键鼠：每帧 RotateToApproach（传入屏幕角度，内部仍用白色扇形）
-                var diff = rotateTask.RotateToApproach((float)frameTargetScreen, screen);
-
-                // 键鼠：偏角 >5° 持续 2 秒时松 W 站定转向
-                if ((DateTime.UtcNow - moveStartTime).TotalSeconds > 2 && i >= 5)
+                // 开环转向：每 10 帧按“目标角度 - 当前角度” × 标定常数转一次
+                if (i % 10 == 0)
                 {
-                    if (Math.Abs(diff) > 5)
+                    var heading = CameraOrientation.Compute(screen.SrcMat);
+                    var turnDelta = NormalizeAngle(frameTargetScreen - heading);
+                    if (Math.Abs(turnDelta) > 2)
                     {
-                        beyondAngleCount++;
-                        if (beyondAngleStartTime == DateTime.MinValue)
-                        {
-                            beyondAngleStartTime = DateTime.UtcNow;
-                        }
-                    }
-                    else
-                    {
-                        beyondAngleCount = 0;
-                        beyondAngleStartTime = DateTime.MinValue;
-                    }
-
-                    if (beyondAngleCount >= 3 &&
-                        (DateTime.UtcNow - beyondAngleStartTime).TotalSeconds > 2)
-                    {
-                        Logger.LogInformation("手柄移动：偏角过大，站定转向 {Target:F1}°", frameTargetScreen);
-                        ReleaseMove(gamepad, ref leftStickHeld);
-                        await rotateTask.WaitUntilRotatedTo((int)Math.Round(frameTargetScreen), 2);
-                        gamepad.HoldLeftStick(0, 1.0);
-                        leftStickHeld = true;
-                        beyondAngleCount = 0;
-                        beyondAngleStartTime = DateTime.MinValue;
+                        Logger.LogInformation(
+                            "手柄移动：开环转向 当前 {Heading:F1}° 目标 {Target:F1}° 偏差 {Delta:F1}°",
+                            heading, frameTargetScreen, turnDelta);
+                        gamepad.TurnByAngle(turnDelta);
                     }
                 }
 

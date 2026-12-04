@@ -54,6 +54,12 @@ public partial class GamepadConfig : ObservableObject
     [ObservableProperty]
     private double _turnMillisecondsPerDegree = 6.0;
 
+    /// <summary>
+    /// 右摇杆最大推动转动 180 度所需毫秒数，用于标定转向速率
+    /// </summary>
+    [ObservableProperty]
+    private double _turn180DurationMs = 3000;
+
     #region 对话与菜单
 
     /// <summary>

@@ -167,6 +167,15 @@
                         <ui:Button Command="{Binding TestGamepadTurnRateCommand}"
                                    Content="{i18n:T 测最大转向速率}"
                                    Margin="8,0,0,0" />
+                        <ui:NumberBox Width="100"
+                                      Minimum="100"
+                                      Maximum="10000"
+                                      SpinButtonPlacementMode="Compact"
+                                      Value="{Binding GamepadConfig.Turn180DurationMs, Mode=TwoWay}"
+                                      Margin="8,0,0,0" />
+                        <ui:Button Command="{Binding CalibrateGamepadTurn180Command}"
+                                   Content="{i18n:T 标定 180°}"
+                                   Margin="8,0,0,0" />
                         <ui:Button Command="{Binding ResetGamepadBindingsCommand}"
                                    Content="{i18n:T 恢复默认}"
                                    Margin="8,0,0,0" />

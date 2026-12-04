@@ -371,6 +371,35 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
     [RelayCommand]
     private void TestGamepadTurnRate() => TestGamepadTurnDuration(300);
 
+    /// <summary>
+    /// 右摇杆最大推 Turn180DurationMs 毫秒，视为转动 180 度，保存每度毫秒数。
+    /// </summary>
+    [RelayCommand]
+    private void CalibrateGamepadTurn180()
+    {
+        if (!_gamepadConfig.Enabled)
+        {
+            GamepadStatus = "请先启用手柄模式";
+            return;
+        }
+
+        var durationMs = (int)Math.Clamp(_gamepadConfig.Turn180DurationMs, 100, 10000);
+        var ok = GamepadInputBackend.TestTurnDuration(durationMs, out var error);
+        if (!ok)
+        {
+            GamepadStatus = $"标定失败：{error ?? "虚拟手柄未连接，请确认已安装 ViGEmBus 驱动"}";
+            return;
+        }
+
+        _gamepadConfig.TurnMillisecondsPerDegree = durationMs / 180.0;
+        _configService.Save();
+        GamepadStatus =
+            $"180° 标定：最大推 {durationMs}ms，已写入 TurnMillisecondsPerDegree={durationMs / 180.0:F2}ms/°";
+        _logger.LogInformation(
+            "手柄转向 180° 标定：最大推 {Duration}ms，已保存 TurnMillisecondsPerDegree={MsPerDegree:F3}",
+            durationMs, durationMs / 180.0);
+    }
+
     private void TestGamepadTurn(int degrees)
     {
         if (!_gamepadConfig.Enabled)

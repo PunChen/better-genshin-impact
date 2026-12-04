@@ -28,14 +28,7 @@ public class CameraOrientation
         {
             using var gamepadMiniMap = new Mat(mat, assets.MimiMapRect);
 
-            // 优先用玩家箭头（青色三角形）：实测转动 90° 时箭头角度同步变化
-            var arrowAngle = ComputeByMinimapArrow(gamepadMiniMap);
-            if (arrowAngle >= 0)
-            {
-                return arrowAngle;
-            }
-
-            // 箭头不可见时退回白色扇形
+            // 手柄模式使用白色分界线角平分线作为相机朝向
             var sectorAngle = ComputeByMinimapSector(gamepadMiniMap);
             if (sectorAngle >= 0)
             {
@@ -61,90 +54,115 @@ public class CameraOrientation
             return -1;
         }
 
-        var centerX = width / 2f;
-        var centerY = height / 2f;
-        var radiusMin = width * 0.12f;
-        var radiusMax = width * 0.42f;
-        var radiusMinSq = radiusMin * radiusMin;
-        var radiusMaxSq = radiusMax * radiusMax;
-
-        var saturationSum = new double[360];
-        var sampleCount = new int[360];
-
+        var white = new bool[width * height];
         for (var y = 0; y < height; y++)
         {
             for (var x = 0; x < width; x++)
             {
-                var dx = x - centerX;
-                var dy = y - centerY;
-                var distanceSq = dx * dx + dy * dy;
-                if (distanceSq < radiusMinSq || distanceSq > radiusMaxSq)
-                {
-                    continue;
-                }
-
                 var pixel = miniMap.At<Vec3b>(y, x);
                 var b = pixel.Item0;
                 var g = pixel.Item1;
                 var r = pixel.Item2;
-                var maxChannel = Math.Max(b, Math.Max(g, r));
-                var minChannel = Math.Min(b, Math.Min(g, r));
-                var saturation = maxChannel <= 0 ? 0 : (maxChannel - minChannel) / (double)maxChannel;
-
-                var degree = (int)((Math.Atan2(dy, dx) * 180.0 / Math.PI + 360) % 360);
-                saturationSum[degree] += saturation;
-                sampleCount[degree]++;
+                var max = Math.Max(b, Math.Max(g, r));
+                var min = Math.Min(b, Math.Min(g, r));
+                white[y * width + x] = max > 175 && max - min < 45;
             }
         }
 
-        var profile = new double[360];
-        for (var i = 0; i < 360; i++)
+        var centerX = width / 2f;
+        var centerY = height / 2f;
+        var score = new double[360];
+        for (var degree = 0; degree < 360; degree++)
         {
-            profile[i] = sampleCount[i] > 0 ? saturationSum[i] / sampleCount[i] : 1.0;
+            var rad = degree * Math.PI / 180.0;
+            var count = 0;
+            var total = 0;
+            for (var radius = 12; radius <= 70; radius++)
+            {
+                var x = (int)Math.Round(centerX + radius * Math.Cos(rad));
+                var y = (int)Math.Round(centerY + radius * Math.Sin(rad));
+                if (x < 0 || x >= width || y < 0 || y >= height)
+                {
+                    continue;
+                }
+
+                total++;
+                if (white[y * width + x])
+                {
+                    count++;
+                }
+            }
+
+            score[degree] = total > 0 ? (double)count / total : 0;
         }
 
-        // 平滑，避免单个地图图标的干扰
+        // 平滑，抑制地图道路的单点噪声
         var smoothed = new double[360];
         for (var i = 0; i < 360; i++)
         {
             var sum = 0.0;
-            for (var k = -6; k <= 6; k++)
+            for (var k = -4; k <= 4; k++)
             {
-                sum += profile[(i + k + 360) % 360];
+                sum += score[(i + k + 360) % 360];
             }
 
-            smoothed[i] = sum / 13.0;
+            smoothed[i] = sum / 9.0;
         }
 
-        var bestAngle = 0;
-        var bestSaturation = double.MaxValue;
-        var meanSaturation = 0.0;
+        var peaks = new List<(int Angle, double Score)>();
         for (var i = 0; i < 360; i++)
         {
-            meanSaturation += smoothed[i];
-            if (smoothed[i] < bestSaturation)
+            if (smoothed[i] >= 0.30
+                && smoothed[i] >= smoothed[(i - 1 + 360) % 360]
+                && smoothed[i] > smoothed[(i + 1) % 360])
             {
-                bestSaturation = smoothed[i];
-                bestAngle = i;
+                peaks.Add((i, smoothed[i]));
             }
         }
 
-        meanSaturation /= 360.0;
-        Debug.WriteLine(
-            $"手柄小地图扇形朝向：{bestAngle}°，饱和度 {bestSaturation:F3}，平均 {meanSaturation:F3}");
-        return bestAngle;
+        peaks.Sort((a, b) => b.Score.CompareTo(a.Score));
+
+        var bestAngle = -1.0;
+        var bestScore = -1.0;
+        for (var i = 0; i < Math.Min(peaks.Count, 10); i++)
+        {
+            for (var j = i + 1; j < Math.Min(peaks.Count, 10); j++)
+            {
+                var a = peaks[i].Angle;
+                var b = peaks[j].Angle;
+                var rawDiff = Math.Abs(a - b);
+                var diff = Math.Min(rawDiff, 360 - rawDiff);
+                if (diff < 60 || diff > 120)
+                {
+                    continue;
+                }
+
+                var sum = peaks[i].Score + peaks[j].Score;
+                if (sum <= bestScore)
+                {
+                    continue;
+                }
+
+                bestScore = sum;
+                var bisector = (a + b) / 2.0;
+                if (rawDiff > 180)
+                {
+                    bisector = (bisector + 180) % 360;
+                }
+
+                bestAngle = bisector;
+            }
+        }
+
+        if (bestAngle >= 0)
+        {
+            Debug.WriteLine("手柄小地图白线角平分线：" + bestAngle.ToString("F1"));
+            return (float)bestAngle;
+        }
+
+        return -1;
     }
 
-    /// <summary>
-    /// 计算当前小地图摄像机朝向的角度
-    /// </summary>
-    /// <param name="mat">小地图彩色图</param>
-    /// <returns>角度</returns>
-    /// <summary>
-    /// 通过小地图中心的青色玩家箭头计算朝向。
-    /// 以青色像素质心为原点，离质心最远的青色点作为箭头尖端。
-    /// 返回屏幕角度：0=东、90=南、180=西、270=北（y 向下）。
-    /// </summary>
     public static float ComputeByMinimapArrow(Mat miniMap)
     {
         var width = miniMap.Width;
