@@ -52,6 +52,8 @@ public static class GamepadNavigator
         var moveStartTime = DateTime.UtcNow;
         var lastPositionRecord = DateTime.UtcNow;
         var prevPositions = new List<Point2f>();
+        var lastDistance = double.MaxValue;
+        var noProgressCount = 0;
         var leftStickHeld = false;
         var beyondAngleStartTime = DateTime.MinValue;
         var beyondAngleCount = 0;
@@ -80,24 +82,8 @@ public static class GamepadNavigator
                 throw new Exception("手柄模式：初始位置转换失败");
             }
 
-            // 目标角度按 0~359 逆时针（0=东、90=北）计算
-            var targetCcw = GetCcwBearing(target, initialGamePosition.Value);
-            // 转成小地图屏幕角度：0=东、90=南（y 向下）
-            var targetScreen = Normalize360(360.0 - targetCcw);
-
-            // 开环转向：当前角与目标角的差 × 标定常数
-            using (var turnScreen = TaskControl.CaptureToRectArea())
-            {
-                var heading = CameraOrientation.Compute(turnScreen.SrcMat);
-                var turnDelta = NormalizeAngle(targetScreen - heading);
-                Logger.LogInformation(
-                    "手柄移动：起步开环转向 当前 {Heading:F1}° 目标 {Target:F1}° 偏差 {Delta:F1}°",
-                    heading, targetScreen, turnDelta);
-                if (Math.Abs(turnDelta) > 1)
-                {
-                    gamepad.TurnByAngle(turnDelta);
-                }
-            }
+            // 先轻推左摇杆走一小段，让视角范围对齐角色朝向
+            await NudgeAndAlignAsync(gamepad, target, map, mapName, mapMatchMethod, ct);
 
             // 键鼠：按下 W，一直走
             gamepad.HoldLeftStick(0, 1.0);
@@ -227,18 +213,27 @@ public static class GamepadNavigator
                     }
                 }
 
-                // 开环转向：每 10 帧按“目标角度 - 当前角度” × 标定常数转一次
-                if (i % 10 == 0)
+                // 距离持续不减小：停下轻推一段重新对齐，再继续走
+                if (distance < lastDistance - 0.5)
                 {
-                    var heading = CameraOrientation.Compute(screen.SrcMat);
-                    var turnDelta = NormalizeAngle(frameTargetScreen - heading);
-                    if (Math.Abs(turnDelta) > 2)
-                    {
-                        Logger.LogInformation(
-                            "手柄移动：开环转向 当前 {Heading:F1}° 目标 {Target:F1}° 偏差 {Delta:F1}°",
-                            heading, frameTargetScreen, turnDelta);
-                        gamepad.TurnByAngle(turnDelta);
-                    }
+                    noProgressCount = 0;
+                }
+                else
+                {
+                    noProgressCount++;
+                }
+
+                lastDistance = distance;
+                if (noProgressCount > 20)
+                {
+                    ReleaseMove(gamepad, ref leftStickHeld);
+                    Logger.LogInformation("手柄移动：距离未减小，轻推对齐后重新转向");
+                    await NudgeAndAlignAsync(gamepad, target, map, mapName, mapMatchMethod, ct);
+                    gamepad.HoldLeftStick(0, 1.0);
+                    leftStickHeld = true;
+                    noProgressCount = 0;
+                    lastDistance = double.MaxValue;
+                    continue;
                 }
 
                 // 键鼠：根据移动模式调整速度；合成台路径均为 walk，这里保持前进
@@ -251,6 +246,60 @@ public static class GamepadNavigator
         }
 
         return GamepadMoveOutcome.Failed;
+    }
+
+
+    /// <summary>
+    /// 左摇杆轻推一小段，让相机视角范围与角色朝向对齐；
+    /// 然后用白色扇形中心计算与目标点的偏差并转动右摇杆。
+    /// </summary>
+    private static async Task NudgeAndAlignAsync(
+        GamepadInputBackend gamepad,
+        Waypoint target,
+        ISceneMap map,
+        string mapName,
+        string mapMatchMethod,
+        CancellationToken ct)
+    {
+        // 轻推 300ms，让角色直走一小段
+        gamepad.HoldLeftStick(0, 0.45);
+        await TaskControl.Delay(300, ct);
+        gamepad.ReleaseLeftStick();
+        await TaskControl.Delay(150, ct);
+
+        using var screen = TaskControl.CaptureToRectArea();
+        var position = Navigation.GetPosition(screen, mapName, mapMatchMethod);
+        if (position == default)
+        {
+            position = Navigation.GetPositionStable(screen, mapName, mapMatchMethod);
+        }
+
+        if (position == default)
+        {
+            return;
+        }
+
+        var gamePosition = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+        if (gamePosition is null)
+        {
+            return;
+        }
+
+        var targetCcw = GetCcwBearing(target, gamePosition.Value);
+        var targetScreen = Normalize360(360.0 - targetCcw);
+        var heading = CameraOrientation.Compute(screen.SrcMat);
+        var delta = NormalizeAngle(targetScreen - heading);
+
+        Logger.LogInformation(
+            "手柄移动：轻推对齐后转向 游戏坐标({X:F1},{Y:F1})，当前 {Heading:F1}° 目标 {Target:F1}° 偏差 {Delta:F1}°",
+            gamePosition.Value.X, gamePosition.Value.Y, heading, targetScreen, delta);
+
+        if (Math.Abs(delta) > 1)
+        {
+            gamepad.TurnByAngle(delta);
+        }
+
+        await TaskControl.Delay(100, ct);
     }
 
     private static void ReleaseMove(GamepadInputBackend gamepad, ref bool leftStickHeld)
