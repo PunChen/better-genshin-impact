@@ -201,7 +201,6 @@ public static class GamepadNavigator
         string mapMatchMethod,
         CancellationToken ct)
     {
-        var lastA2 = double.NaN;
         var noChangeCount = 0;
         var lastDiff = 0.0;
 
@@ -219,22 +218,49 @@ public static class GamepadNavigator
             var a2 = Normalize360(360.0 - a2Screen);
             var diff = NormalizeAngle(a1 - a2);
 
-            Logger.LogInformation(
-                "手柄移动：角度对准 A1={A1:F1}° A2={A2:F1}° diff={Diff:F1}° attempt={Attempt}",
-                a1, a2, diff, attempt);
-
             if (Math.Abs(diff) < 5)
             {
+                Logger.LogInformation(
+                    "手柄移动：角度已对准 A1={A1:F1}° A2={A2:F1}° diff={Diff:F1}°",
+                    a1, a2, diff);
                 return true;
             }
 
-            // 白色扇形是否响应
-            if (!double.IsNaN(lastA2) && Math.Abs(a2 - lastA2) < 1)
+            var duration = Math.Clamp((int)(Math.Abs(diff) * 1.5), 80, 200);
+            if (lastDiff != 0 && Math.Sign(diff) != Math.Sign(lastDiff))
+            {
+                duration = Math.Max(50, duration / 2);
+            }
+
+            var stickX = -Math.Sign(diff) * 0.35;
+            lastDiff = diff;
+
+            Logger.LogInformation(
+                "手柄移动：右摇杆脉冲前 A1={A1:F1}° A2={A2:F1}° diff={Diff:F1}° stickX={X:F2} 时长={D}ms attempt={Attempt}",
+                a1, a2, diff, stickX, duration, attempt);
+
+            gamepad.SetRightStick(stickX, 0, duration);
+
+            // 给游戏和截图识别留出响应时间
+            await TaskControl.Delay(150, ct);
+
+            using var afterScreen = TaskControl.CaptureToRectArea();
+            var afterA2Screen = CameraOrientation.Compute(afterScreen.SrcMat);
+            var afterA2 = afterA2Screen < 0 ? -1 : Normalize360(360.0 - afterA2Screen);
+            var change = afterA2 < 0 ? 0 : NormalizeAngle(afterA2 - a2);
+
+            Logger.LogInformation(
+                "手柄移动：右摇杆脉冲后 A2={A2:F1}° 变化={Change:F1}°",
+                afterA2, change);
+
+            if (afterA2 >= 0 && Math.Abs(change) < 0.5)
             {
                 noChangeCount++;
                 if (noChangeCount >= MaxNoChangePulses)
                 {
-                    Logger.LogWarning("手柄移动：白色扇形连续 {N} 次无变化，停止对准", noChangeCount);
+                    Logger.LogWarning(
+                        "手柄移动：右摇杆连续 {N} 次脉冲后 A2 无变化，停止对准",
+                        noChangeCount);
                     return false;
                 }
             }
@@ -242,22 +268,6 @@ public static class GamepadNavigator
             {
                 noChangeCount = 0;
             }
-
-            lastA2 = a2;
-
-            // 已转过头：缩短本次脉冲
-            var duration = Math.Clamp((int)(Math.Abs(diff) * 0.6), 20, 60);
-            if (lastDiff != 0 && Math.Sign(diff) != Math.Sign(lastDiff))
-            {
-                duration = Math.Max(15, duration / 2);
-            }
-
-            lastDiff = diff;
-
-            // diff > 0 需要逆时针 → 右摇杆左推（负 X）
-            var stickX = -Math.Sign(diff) * 0.30;
-            gamepad.SetRightStick(stickX, 0, duration);
-            await TaskControl.Delay(40, ct);
         }
 
         return false;
