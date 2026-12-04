@@ -35,7 +35,7 @@ public enum GamepadMoveOutcome
 public static class GamepadNavigator
 {
     private const double ArriveDistance = 4;
-    private const double SprintDistance = 20;
+    private const double SprintDistance = 10;
     private const int MaxRotateAttempts = 40;
 
     public static async Task<GamepadMoveOutcome> MoveToAsync(
