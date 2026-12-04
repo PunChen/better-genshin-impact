@@ -51,6 +51,16 @@ public sealed class GamepadInputBackend : IInputBackend
     public void SetRightStick(double x, double y, int durationMs) => _channel.SetRightStick(x, y, durationMs);
 
     /// <summary>
+    /// 持续保持右摇杆不归零（用于逐帧连续修正视角）
+    /// </summary>
+    public void HoldRightStick(double x, double y) => _channel.HoldRightStick(x, y);
+
+    /// <summary>
+    /// 释放右摇杆（归零）
+    /// </summary>
+    public void ReleaseRightStick() => _channel.ReleaseRightStick();
+
+    /// <summary>
     /// 设置左摇杆并保持指定时间后归零（x/y 归一化到 -1..1），用于地图拖动/焦点移动
     /// </summary>
     public void SetLeftStick(double x, double y, int durationMs) => _channel.SetLeftStick(x, y, durationMs);
@@ -577,6 +587,37 @@ internal sealed class GamepadChannel : InputChannelBase, IDisposable
         {
             _transport?.SetAxis(GamepadAxis.LeftThumbX, 0);
             _transport?.SetAxis(GamepadAxis.LeftThumbY, 0);
+        }
+    }
+
+    /// <summary>
+    /// 持续保持右摇杆不归零（用于逐帧连续修正视角）
+    /// </summary>
+    public void HoldRightStick(double x, double y)
+    {
+        if (!EnsureTransport())
+        {
+            return;
+        }
+
+        var nx = (short)Math.Clamp(x * short.MaxValue, short.MinValue, short.MaxValue);
+        var ny = (short)Math.Clamp(y * short.MaxValue, short.MinValue, short.MaxValue);
+        lock (_sync)
+        {
+            _transport!.SetAxis(GamepadAxis.RightThumbX, nx);
+            _transport.SetAxis(GamepadAxis.RightThumbY, ny);
+        }
+    }
+
+    /// <summary>
+    /// 释放右摇杆（归零）
+    /// </summary>
+    public void ReleaseRightStick()
+    {
+        lock (_sync)
+        {
+            _transport?.SetAxis(GamepadAxis.RightThumbX, 0);
+            _transport?.SetAxis(GamepadAxis.RightThumbY, 0);
         }
     }
 

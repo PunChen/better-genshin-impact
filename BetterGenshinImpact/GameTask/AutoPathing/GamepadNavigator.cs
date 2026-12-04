@@ -119,7 +119,7 @@ public static class GamepadNavigator
                     return GamepadMoveOutcome.Arrived;
                 }
 
-                // 与键鼠一致：每帧重新计算目标朝向并修正
+                // 与键鼠一致：每帧重新计算目标朝向并连续修正
                 var targetOrientation = Navigation.GetTargetOrientation(targetImageWaypoint, position);
                 var cameraOrientation = CameraOrientation.Compute(screen.SrcMat);
                 if (cameraOrientation >= 0)
@@ -127,7 +127,12 @@ public static class GamepadNavigator
                     var diff = NormalizeAngle(targetOrientation - cameraOrientation);
                     if (Math.Abs(diff) > 1)
                     {
-                        RotateCameraByDiff(gamepad, diff);
+                        var magnitude = Math.Clamp(Math.Abs(diff) / 90.0, 0.08, 0.40);
+                        gamepad.HoldRightStick(Math.Sign(diff) * magnitude, 0);
+                    }
+                    else
+                    {
+                        gamepad.ReleaseRightStick();
                     }
                 }
 
@@ -148,11 +153,13 @@ public static class GamepadNavigator
                     throw new Exception($"手柄模式：移动超时（距离 {distance:F1}）");
                 }
 
-                await TaskControl.Delay(100, ct);
+                await TaskControl.Delay(30, ct);
             }
         }
         finally
         {
+            gamepad.ReleaseRightStick();
+
             if (sprinting)
             {
                 gamepad.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
