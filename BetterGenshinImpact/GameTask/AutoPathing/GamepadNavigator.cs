@@ -10,6 +10,7 @@ using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
+using Fischless.WindowsInput.Gamepad;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
@@ -149,20 +150,10 @@ public static class GamepadNavigator
                 gamepad.ReleaseLeftStick();
             }
 
-            // 6. 右摇杆归正到 P → T 方向
-            var ptBearing = NormalizeAngle(Math.Atan2(ptScreenY, ptScreenX) * 180.0 / Math.PI);
-            using (var screen = TaskControl.CaptureToRectArea())
-            {
-                var heading = CameraOrientation.Compute(screen.SrcMat);
-                var delta = NormalizeAngle(ptBearing - heading);
-                Logger.LogInformation(
-                    "手柄移动：P 点归正 当前 {Heading:F1}° 目标 {Bearing:F1}° 偏差 {Delta:F1}°",
-                    heading, ptBearing, delta);
-                if (Math.Abs(delta) > 1)
-                {
-                    gamepad.TurnByAngle(delta);
-                }
-            }
+            // 6. RS 按键归位（不是右摇杆轴转向）
+            Logger.LogInformation("手柄移动：P 点按下 RS 归位");
+            gamepad.PressButton(GamepadButton.RightThumb, 100);
+            await TaskControl.Delay(150, ct);
 
             // 7. P → T
             return await WalkForwardAsync(
