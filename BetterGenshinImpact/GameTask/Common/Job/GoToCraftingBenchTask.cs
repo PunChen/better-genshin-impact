@@ -271,8 +271,8 @@ public class GoToCraftingBenchTask
             catch (Exception e)
             {
                 Logger.LogWarning("手柄模式：移动到路径点 ({X:F1},{Y:F1}) 失败：{Message}", point.X, point.Y, e.Message);
-                lastArrived = false;
-                continue;
+                Logger.LogWarning("手柄模式：路径点未到达，停止后续路径点");
+                return;
             }
 
             if (outcome == GamepadMoveOutcome.Interacted)
@@ -291,10 +291,10 @@ public class GoToCraftingBenchTask
             }
             else
             {
-                lastArrived = false;
                 Logger.LogWarning(
-                    "手柄模式：路径点 {Index}/{Total} ({X:F1},{Y:F1}) 未到达，继续下一个点",
+                    "手柄模式：路径点 {Index}/{Total} ({X:F1},{Y:F1}) 未到达，停止后续路径点",
                     index + 1, pathPoints.Count, point.X, point.Y);
+                return;
             }
 
             await Delay(100, ct);
