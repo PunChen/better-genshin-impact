@@ -122,9 +122,16 @@ public static class GamepadNavigator
                 var walk = await WalkForwardAsync(
                     gamepad, currentGame.Value, pGame, mapName, mapMatchMethod, ct, startTime, timeoutSeconds,
                     stopCondition);
-                if (walk != GamepadMoveOutcome.Failed)
+
+                // C→P 到达后必须继续 P→T，不能直接当成最终到达
+                if (walk == GamepadMoveOutcome.Interacted)
                 {
-                    return walk;
+                    return GamepadMoveOutcome.Interacted;
+                }
+
+                if (walk == GamepadMoveOutcome.Failed)
+                {
+                    return GamepadMoveOutcome.Failed;
                 }
             }
 
