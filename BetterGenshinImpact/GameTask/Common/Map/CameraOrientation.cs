@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Input.Backends.Gamepad;
 using BetterGenshinImpact.GameTask.Model.Area;
 using OpenCvSharp;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -25,8 +26,16 @@ public class CameraOrientation
         var assets = MapAssets.Get(mat.Width, mat.Height);
         if (GamepadMode.Enabled)
         {
-            // 手柄小地图用白色扇形（低饱和度区域）确定朝向
             using var gamepadMiniMap = new Mat(mat, assets.MimiMapRect);
+
+            // 优先用玩家箭头（青色三角形）：实测转动 90° 时箭头角度同步变化
+            var arrowAngle = ComputeByMinimapArrow(gamepadMiniMap);
+            if (arrowAngle >= 0)
+            {
+                return arrowAngle;
+            }
+
+            // 箭头不可见时退回白色扇形
             var sectorAngle = ComputeByMinimapSector(gamepadMiniMap);
             if (sectorAngle >= 0)
             {
@@ -131,6 +140,95 @@ public class CameraOrientation
     /// </summary>
     /// <param name="mat">小地图彩色图</param>
     /// <returns>角度</returns>
+    /// <summary>
+    /// 通过小地图中心的青色玩家箭头计算朝向。
+    /// 以青色像素质心为原点，离质心最远的青色点作为箭头尖端。
+    /// 返回屏幕角度：0=东、90=南、180=西、270=北（y 向下）。
+    /// </summary>
+    public static float ComputeByMinimapArrow(Mat miniMap)
+    {
+        var width = miniMap.Width;
+        var height = miniMap.Height;
+        if (width < 40 || height < 40)
+        {
+            return -1;
+        }
+
+        var centerX = width / 2f;
+        var centerY = height / 2f;
+        var radius = width * 0.20f;
+        var radiusSq = radius * radius;
+
+        var cyanPoints = new List<Point2f>();
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var dx = x - centerX;
+                var dy = y - centerY;
+                if (dx * dx + dy * dy > radiusSq)
+                {
+                    continue;
+                }
+
+                var pixel = miniMap.At<Vec3b>(y, x);
+                var b = pixel.Item0;
+                var g = pixel.Item1;
+                var r = pixel.Item2;
+                if (b > 150 && g > 130 && r < 110)
+                {
+                    cyanPoints.Add(new Point2f(x, y));
+                }
+            }
+        }
+
+        if (cyanPoints.Count < 20)
+        {
+            return -1;
+        }
+
+        var sumX = 0f;
+        var sumY = 0f;
+        foreach (var point in cyanPoints)
+        {
+            sumX += point.X;
+            sumY += point.Y;
+        }
+
+        var centerOfMassX = sumX / cyanPoints.Count;
+        var centerOfMassY = sumY / cyanPoints.Count;
+
+        var tipX = centerOfMassX;
+        var tipY = centerOfMassY;
+        var maxDistanceSq = -1f;
+        foreach (var point in cyanPoints)
+        {
+            var dx = point.X - centerOfMassX;
+            var dy = point.Y - centerOfMassY;
+            var distanceSq = dx * dx + dy * dy;
+            if (distanceSq > maxDistanceSq)
+            {
+                maxDistanceSq = distanceSq;
+                tipX = point.X;
+                tipY = point.Y;
+            }
+        }
+
+        if (maxDistanceSq <= 25)
+        {
+            return -1;
+        }
+
+        var angle = (float)(Math.Atan2(tipY - centerOfMassY, tipX - centerOfMassX) * 180.0 / Math.PI);
+        if (angle < 0)
+        {
+            angle += 360;
+        }
+
+        Debug.WriteLine("手柄小地图箭头角度：" + angle.ToString("F1") + "，tip=(" + tipX.ToString("F0") + "," + tipY.ToString("F0") + ")，质心=(" + centerOfMassX.ToString("F0") + "," + centerOfMassY.ToString("F0") + ")");
+        return angle;
+    }
+
     public static float ComputeMiniMap(Mat mat)
     {
        var (angle, confidence)  = _coV2.PredictRotationWithConfidence(mat);
