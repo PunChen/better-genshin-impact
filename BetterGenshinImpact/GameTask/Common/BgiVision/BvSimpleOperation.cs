@@ -1,5 +1,6 @@
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Input.Backends.Gamepad;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -242,7 +243,17 @@ public static partial class Bv
     {
         if (FindF(captureRa, text))
         {
-            InputHub.Foreground.Keyboard.KeyPress(AutoPickAssets.Get(captureRa, TaskContext.Instance().Config.AutoPickConfig.PickKey).PickVk);
+            if (GamepadMode.Enabled && InputHub.Backend is GamepadInputBackend gamepad)
+            {
+                // 手柄模式交互提示是 X，不是键盘 F
+                gamepad.Foreground.SimulateAction(GIActions.PickUpOrInteract);
+            }
+            else
+            {
+                InputHub.Foreground.Keyboard.KeyPress(AutoPickAssets.Get(captureRa,
+                    TaskContext.Instance().Config.AutoPickConfig.PickKey).PickVk);
+            }
+
             return true;
         }
 
