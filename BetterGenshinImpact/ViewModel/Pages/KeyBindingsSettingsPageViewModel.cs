@@ -24,6 +24,7 @@ namespace BetterGenshinImpact.ViewModel.Pages;
 public partial class KeyBindingsSettingsPageViewModel : ViewModel
 {
     private readonly ILogger<KeyBindingsSettingsPageViewModel> _logger;
+    private readonly IConfigService _configService;
 
     /// <summary>
     /// 配置文件
@@ -115,6 +116,7 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
     public KeyBindingsSettingsPageViewModel(IConfigService configService, ILogger<KeyBindingsSettingsPageViewModel> logger)
     {
         _logger = logger;
+        _configService = configService;
         _selectedRegistrySource = RegistrySourceOptions[0];
 
         // 获取本模块的配置文件
@@ -464,11 +466,20 @@ public partial class KeyBindingsSettingsPageViewModel : ViewModel
         {
             var delta = NormalizeAngleDelta(after.Value - before.Value);
             var rate = Math.Abs(delta) / Math.Max(durationMs, 1);
+            if (Math.Abs(delta) < 1 || rate <= 0)
+            {
+                GamepadStatus = $"最大推 {durationMs}ms 角度变化过小（{delta:F1}°），未写入配置";
+                return;
+            }
+
+            var msPerDegree = Math.Clamp(1 / rate, 0.1, 100);
+            _gamepadConfig.TurnMillisecondsPerDegree = msPerDegree;
+            _configService.Save();
             GamepadStatus =
-                $"最大推 {durationMs}ms：前 {before:F1}° → 后 {after:F1}°，变化 {delta:F1}°，速率 {rate:F3}°/ms（{1 / Math.Max(rate, 1e-6):F2}ms/°）";
+                $"最大推 {durationMs}ms：前 {before:F1}° → 后 {after:F1}°，变化 {delta:F1}°，速率 {rate:F3}°/ms，已写入 {msPerDegree:F2}ms/°";
             _logger.LogInformation(
-                "手柄转向标定：最大推 {Duration}ms，前 {Before:F1}°，后 {After:F1}°，变化 {Delta:F1}°，速率 {Rate:F4}°/ms",
-                durationMs, before, after, delta, rate);
+                "手柄转向标定：最大推 {Duration}ms，前 {Before:F1}°，后 {After:F1}°，变化 {Delta:F1}°，速率 {Rate:F4}°/ms，已保存 TurnMillisecondsPerDegree={MsPerDegree:F2}",
+                durationMs, before, after, delta, rate, msPerDegree);
         }
         else
         {
