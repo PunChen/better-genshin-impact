@@ -36,7 +36,7 @@ public static class GamepadNavigator
 {
     private const double ArriveDistance = 4;
     private const double SprintDistance = 20;
-    private const int MaxRotateAttempts = 30;
+    private const int MaxRotateAttempts = 40;
 
     public static async Task<GamepadMoveOutcome> MoveToAsync(
         Waypoint target,
@@ -178,6 +178,9 @@ public static class GamepadNavigator
         int maxDiff,
         CancellationToken ct)
     {
+        var lastCamera = double.NaN;
+        var noChangeCount = 0;
+
         for (var attempt = 0; attempt < MaxRotateAttempts; attempt++)
         {
             using var screen = TaskControl.CaptureToRectArea();
@@ -195,28 +198,65 @@ public static class GamepadNavigator
                 return false;
             }
 
+            if (!double.IsNaN(lastCamera) && Math.Abs(cameraOrientation - lastCamera) < 0.5)
+            {
+                noChangeCount++;
+            }
+            else
+            {
+                noChangeCount = 0;
+            }
+
+            lastCamera = cameraOrientation;
+
             var diff = NormalizeAngle(targetOrientation - cameraOrientation);
             Logger.LogInformation(
-                "手柄移动：初始对准 target={Target:F1}° camera={Camera:F1}° diff={Diff:F1}° attempt={Attempt}",
-                targetOrientation, cameraOrientation, diff, attempt);
+                "手柄移动：初始对准 target={Target:F1}° camera={Camera:F1}° diff={Diff:F1}° attempt={Attempt} noChange={NoChange}",
+                targetOrientation, cameraOrientation, diff, attempt, noChangeCount);
 
             if (Math.Abs(diff) <= maxDiff)
             {
                 return true;
             }
 
-            RotateCameraByDiff(gamepad, diff);
+            RotateCameraByDiff(gamepad, diff, noChangeCount);
             await TaskControl.Delay(150, ct);
         }
 
         return false;
     }
 
-    private static void RotateCameraByDiff(GamepadInputBackend gamepad, double diff)
+    private static void RotateCameraByDiff(
+        GamepadInputBackend gamepad,
+        double diff,
+        int noChangeCount = 0)
     {
+        var abs = Math.Abs(diff);
+        double magnitude;
+        int duration;
+
+        if (abs > 15)
+        {
+            magnitude = 0.6;
+            duration = Math.Clamp((int)(abs * 2), 80, 250);
+        }
+        else
+        {
+            magnitude = 0.4;
+            duration = 50;
+        }
+
+        // 连续无变化时逐级加强
+        var escalation = Math.Min(noChangeCount / 2, 3);
+        magnitude = Math.Min(0.9, magnitude + escalation * 0.1);
+        duration = Math.Min(350, duration + escalation * 50);
+
         // 屏幕角顺时针增大，diff>0 需要右转 → 右摇杆右推
-        var duration = Math.Clamp((int)(Math.Abs(diff) * 0.8), 30, 120);
-        var stickX = Math.Sign(diff) * 0.35;
+        var stickX = Math.Sign(diff) * magnitude;
+        Logger.LogInformation(
+            "手柄移动：相机脉冲 diff={Diff:F1}° stickX={X:F2} 时长={D}ms noChange={NoChange}",
+            diff, stickX, duration, noChangeCount);
+
         gamepad.SetRightStick(stickX, 0, duration);
     }
 
