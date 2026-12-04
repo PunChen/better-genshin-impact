@@ -214,7 +214,6 @@ public static class GamepadNavigator
                 return false;
             }
 
-            // 屏幕角 0=东、90=南 → 逆时针角度
             var a2 = Normalize360(360.0 - a2Screen);
             var diff = NormalizeAngle(a1 - a2);
 
@@ -226,22 +225,30 @@ public static class GamepadNavigator
                 return true;
             }
 
-            var duration = Math.Clamp((int)(Math.Abs(diff) * 1.5), 80, 200);
+            // 近距离加大脉冲；连续无变化时逐级加大
+            var near = Math.Abs(diff) < 15;
+            var magnitude = near ? 0.6 : 0.35;
+            var duration = near
+                ? 150
+                : Math.Clamp((int)(Math.Abs(diff) * 1.5), 80, 200);
+
+            var escalation = Math.Min(noChangeCount / 2, 3);
+            magnitude = Math.Min(0.9, magnitude + escalation * 0.1);
+            duration = Math.Min(300, duration + escalation * 30);
+
             if (lastDiff != 0 && Math.Sign(diff) != Math.Sign(lastDiff))
             {
                 duration = Math.Max(50, duration / 2);
             }
 
-            var stickX = -Math.Sign(diff) * 0.35;
+            var stickX = -Math.Sign(diff) * magnitude;
             lastDiff = diff;
 
             Logger.LogInformation(
-                "手柄移动：右摇杆脉冲前 A1={A1:F1}° A2={A2:F1}° diff={Diff:F1}° stickX={X:F2} 时长={D}ms attempt={Attempt}",
-                a1, a2, diff, stickX, duration, attempt);
+                "手柄移动：右摇杆脉冲前 A1={A1:F1}° A2={A2:F1}° diff={Diff:F1}° stickX={X:F2} 幅度={Mag:F2} 时长={D}ms 无变化次数={NoChange} 加强={Escalation}",
+                a1, a2, diff, stickX, magnitude, duration, noChangeCount, escalation);
 
             gamepad.SetRightStick(stickX, 0, duration);
-
-            // 给游戏和截图识别留出响应时间
             await TaskControl.Delay(150, ct);
 
             using var afterScreen = TaskControl.CaptureToRectArea();
