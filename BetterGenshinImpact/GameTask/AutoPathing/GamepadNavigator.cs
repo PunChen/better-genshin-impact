@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
@@ -23,9 +24,8 @@ public enum GamepadMoveOutcome
 }
 
 /// <summary>
-/// 手柄模式移动到指定路径点：
-/// 识别当前位置与朝向 → 转向到路径点方位 → 左摇杆正前直走 → 到达。
-/// 角度按小地图屏幕坐标：0=东、90=南、180=西、270=北（y 向下）。
+/// 手柄模式移动到指定路径点，参考键鼠 PathExecutor.MoveTo：
+/// 起步转向对准 → 按住左摇杆前进 → 每帧按目标方位微调右摇杆 → 距离 &lt;3 停止。
 /// </summary>
 public static class GamepadNavigator
 {
@@ -40,18 +40,19 @@ public static class GamepadNavigator
         Func<ImageRegion, bool>? stopCondition = null)
     {
         var map = MapManager.GetMap(mapName, mapMatchMethod);
-
         var gamepad = InputHub.Backend as GamepadInputBackend;
         if (gamepad is null)
         {
             throw new Exception("手柄模式：未找到手柄输入后端");
         }
 
-        var startTime = DateTime.UtcNow;
+        var rotateTask = new CameraRotateTask(ct);
+        var moveStartTime = DateTime.UtcNow;
+        var lastPositionRecord = DateTime.UtcNow;
+        var prevPositions = new List<Point2f>();
         var leftStickHeld = false;
-        var lastDistance = double.MaxValue;
-        var increaseCount = 0;
-        var sameCount = 0;
+        var beyondAngleStartTime = DateTime.MinValue;
+        var beyondAngleCount = 0;
 
         try
         {
@@ -82,11 +83,14 @@ public static class GamepadNavigator
                 }
             }
 
-            // 1. 转向目标路径点
+            // 1. 起步：先转到目标方位，再按住左摇杆
             await RotateToTargetAsync(gamepad, map, target, mapName, mapMatchMethod, ct);
 
-            // 2. 朝正前方持续推杆，高频识别位置直到接近目标
-            for (var i = 0; i < 2000 && !ct.IsCancellationRequested; i++)
+            gamepad.HoldLeftStick(0, 1.0);
+            leftStickHeld = true;
+
+            // 2. 边走边用右摇杆修正视角，参考键鼠 MoveTo
+            for (var i = 0; i < 3000 && !ct.IsCancellationRequested; i++)
             {
                 using var ra = TaskControl.CaptureToRectArea();
 
@@ -96,7 +100,6 @@ public static class GamepadNavigator
                     return GamepadMoveOutcome.Interacted;
                 }
 
-                // 优先局部匹配，速度远快于带全局回退的 GetPositionStable
                 var position = Navigation.GetPosition(ra, mapName, mapMatchMethod);
                 if (position == default)
                 {
@@ -105,8 +108,8 @@ public static class GamepadNavigator
 
                 if (position == default)
                 {
-                    ReleaseMove(gamepad, ref leftStickHeld);
                     Logger.LogWarning("手柄移动：当前位置识别失败，暂停移动等待重新识别");
+                    ReleaseMove(gamepad, ref leftStickHeld);
                     await TaskControl.Delay(50, ct);
                     continue;
                 }
@@ -115,13 +118,12 @@ public static class GamepadNavigator
                 if (gamePosition is null)
                 {
                     ReleaseMove(gamepad, ref leftStickHeld);
-                    Logger.LogWarning("手柄移动：图像坐标转换游戏坐标失败");
                     await TaskControl.Delay(50, ct);
                     continue;
                 }
 
                 var distance = GetDistance(target.X, target.Y, gamePosition.Value.X, gamePosition.Value.Y);
-                if (i % 10 == 0)
+                if (i % 20 == 0)
                 {
                     Logger.LogInformation(
                         "手柄移动：游戏坐标({X:F1},{Y:F1})，JSON目标({TX:F1},{TY:F1})，距离 {Distance:F1}",
@@ -134,60 +136,83 @@ public static class GamepadNavigator
                     return GamepadMoveOutcome.Arrived;
                 }
 
-                if ((DateTime.UtcNow - startTime).TotalSeconds > timeoutSeconds)
+                if ((DateTime.UtcNow - moveStartTime).TotalSeconds > timeoutSeconds)
                 {
                     throw new Exception($"手柄模式：移动到目标超时（距离 {distance:F1}）");
                 }
 
-                // 距离变大说明走过头，距离长时间不变说明定位卡住，都需要重新对准
-                if (distance > lastDistance + 0.5)
+                // 卡死检测：每秒记录一次位置，连续 8 秒位移小于 3 视为卡住
+                if ((DateTime.UtcNow - lastPositionRecord).TotalMilliseconds > 1000)
                 {
-                    increaseCount++;
-                }
-                else
-                {
-                    increaseCount = 0;
-                }
-
-                if (Math.Abs(distance - lastDistance) < 0.1)
-                {
-                    sameCount++;
-                }
-                else
-                {
-                    sameCount = 0;
-                }
-
-                lastDistance = distance;
-
-                if (increaseCount > 5 || sameCount > 8)
-                {
-                    ReleaseMove(gamepad, ref leftStickHeld);
-                    Logger.LogWarning(
-                        "手柄移动：距离没有持续减小（增加 {Increase} 次，不变 {Same} 次），重新对准目标",
-                        increaseCount, sameCount);
-                    if (sameCount > 8)
+                    lastPositionRecord = DateTime.UtcNow;
+                    prevPositions.Add(new Point2f(gamePosition.Value.X, gamePosition.Value.Y));
+                    if (prevPositions.Count > 8)
                     {
-                        Navigation.Reset();
+                        prevPositions.RemoveAt(0);
                     }
 
-                    await RotateToTargetAsync(gamepad, map, target, mapName, mapMatchMethod, ct);
-                    increaseCount = 0;
-                    sameCount = 0;
-                    lastDistance = double.MaxValue;
-                    continue;
+                    if (prevPositions.Count == 8)
+                    {
+                        var deltaX = Math.Abs(prevPositions[^1].X - prevPositions[0].X);
+                        var deltaY = Math.Abs(prevPositions[^1].Y - prevPositions[0].Y);
+                        if (deltaX + deltaY < 3)
+                        {
+                            Logger.LogWarning("手柄移动：疑似卡死，重新定位后对准目标");
+                            ReleaseMove(gamepad, ref leftStickHeld);
+                            Navigation.Reset();
+                            await TaskControl.Delay(300, ct);
+                            await RotateToTargetAsync(gamepad, map, target, mapName, mapMatchMethod, ct);
+                            gamepad.HoldLeftStick(0, 1.0);
+                            leftStickHeld = true;
+                            prevPositions.Clear();
+                            beyondAngleCount = 0;
+                            beyondAngleStartTime = DateTime.MinValue;
+                            continue;
+                        }
+                    }
                 }
 
-                var magnitude = distance > heavyPushDistance ? 1.0 : 0.45;
+                // 每帧按目标方位微调视角（键鼠模式同款闭环）
+                var targetOrientation = GetScreenBearing(target, gamePosition.Value);
+                var diff = rotateTask.RotateToApproach((float)targetOrientation, ra);
 
-                // 对准后不再调整方向，左摇杆固定推到正北（正前方）
-                const double northStickX = 0.0;
-                const double northStickY = 1.0;
-                gamepad.HoldLeftStick(northStickX, northStickY * magnitude);
-                leftStickHeld = true;
+                // 偏角持续 >5° 超过 2 秒：停下站定转向，转完再继续走
+                if ((DateTime.UtcNow - moveStartTime).TotalSeconds > 2 && i >= 5)
+                {
+                    if (Math.Abs(diff) > 5)
+                    {
+                        beyondAngleCount++;
+                        if (beyondAngleStartTime == DateTime.MinValue)
+                        {
+                            beyondAngleStartTime = DateTime.UtcNow;
+                        }
+                    }
+                    else
+                    {
+                        beyondAngleCount = 0;
+                        beyondAngleStartTime = DateTime.MinValue;
+                    }
 
-                // 高频循环：不额外等待，识别本身已是节流
-                await TaskControl.Delay(10, ct);
+                    if (beyondAngleCount >= 3 &&
+                        (DateTime.UtcNow - beyondAngleStartTime).TotalSeconds > 2)
+                    {
+                        Logger.LogInformation("手柄移动：偏角过大，站定转向 {Target:F1}°", targetOrientation);
+                        ReleaseMove(gamepad, ref leftStickHeld);
+                        await rotateTask.WaitUntilRotatedTo((int)Math.Round(targetOrientation), 2);
+                        gamepad.HoldLeftStick(0, 1.0);
+                        leftStickHeld = true;
+                        beyondAngleCount = 0;
+                        beyondAngleStartTime = DateTime.MinValue;
+                    }
+                }
+
+                if (!leftStickHeld)
+                {
+                    gamepad.HoldLeftStick(0, 1.0);
+                    leftStickHeld = true;
+                }
+
+                await TaskControl.Delay(30, ct);
             }
         }
         finally
@@ -199,8 +224,7 @@ public static class GamepadNavigator
     }
 
     /// <summary>
-    /// 用小地图朝向和“当前位置 → 目标点”的方位计算夹角，转动右摇杆对准目标。
-    /// 夹角范围 (-180,180]：正数为逆时针，负数为顺时针。
+    /// 起步转向：用右摇杆转到目标方位，误差 &lt;5°。
     /// </summary>
     private static async Task RotateToTargetAsync(
         GamepadInputBackend gamepad,
@@ -218,6 +242,7 @@ public static class GamepadNavigator
             {
                 position = Navigation.GetPositionStable(ra, mapName, mapMatchMethod);
             }
+
             if (position == default)
             {
                 await TaskControl.Delay(50, ct);
@@ -231,12 +256,7 @@ public static class GamepadNavigator
                 continue;
             }
 
-            // 图像坐标与游戏坐标的 x/y 都相反：
-            // 游戏 x 增大 = 图像向左，游戏 y 增大 = 图像向上
-            var imageDx = -(target.X - gamePosition.Value.X);
-            var imageDy = -(target.Y - gamePosition.Value.Y);
-            var targetOrientation = NormalizeAngle(Math.Atan2(imageDy, imageDx) * 180.0 / Math.PI);
-
+            var targetOrientation = GetScreenBearing(target, gamePosition.Value);
             var heading = CameraOrientation.Compute(ra.SrcMat);
             var delta = NormalizeAngle(targetOrientation - heading);
 
@@ -252,10 +272,20 @@ public static class GamepadNavigator
                 "手柄移动：转向 游戏坐标({X:F1},{Y:F1})，朝向 {Heading:F1}°，目标方位 {Target:F1}°，夹角 {Delta:F1}°",
                 gamePosition.Value.X, gamePosition.Value.Y, heading, targetOrientation, delta);
 
-            // 屏幕角度顺时针为正，右摇杆向右也是顺时针
             gamepad.TurnByAngle(delta);
-            await TaskControl.Delay(200, ct);
+            await TaskControl.Delay(150, ct);
         }
+    }
+
+    /// <summary>
+    /// 游戏坐标计算目标屏幕方位：
+    /// 游戏 x 增大 = 图像向左，游戏 y 增大 = 图像向上。
+    /// </summary>
+    private static double GetScreenBearing(Waypoint target, Point2f gamePosition)
+    {
+        var imageDx = -(target.X - gamePosition.X);
+        var imageDy = -(target.Y - gamePosition.Y);
+        return NormalizeAngle(Math.Atan2(imageDy, imageDx) * 180.0 / Math.PI);
     }
 
     private static void ReleaseMove(GamepadInputBackend gamepad, ref bool leftStickHeld)
