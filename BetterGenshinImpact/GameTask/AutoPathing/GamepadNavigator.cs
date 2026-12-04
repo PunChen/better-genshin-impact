@@ -23,20 +23,18 @@ public enum GamepadMoveOutcome
 }
 
 /// <summary>
-/// 手柄移动：用“实际位移方向”代替相机角度识别。
-/// 1. 轻推左摇杆，记录 C0→C1 的实际位移方向 A_move；
-/// 2. 计算目标方向 A_target；
-/// 3. 右摇杆小步旋转，再轻推重新测 A_move，直到 |A_target-A_move| &lt; 5°；
-/// 4. 左摇杆直走到 T，距离连续增大时重新测位移对准。
+/// 手柄寻路：
+/// 1. 手柄小地图复用键鼠极坐标算法得到相机朝向 A2；
+/// 2. 计算 C→T 角度 A1；
+/// 3. 右摇杆小步闭环旋转，每次重新识别 A2，直到 |A1-A2| &lt; 5°；
+/// 4. 左摇杆直走，按距离调整推力，距离连续增大时重新对准。
 /// </summary>
 public static class GamepadNavigator
 {
     private const double ArriveDistance = 3;
     private const double FarDistance = 20;
     private const double NearDistance = 8;
-    private const int MaxAlignAttempts = 25;
-    private const int NudgeMs = 500;
-    private const double NudgeMagnitude = 1.0;
+    private const int MaxAlignAttempts = 30;
 
     public static async Task<GamepadMoveOutcome> MoveToAsync(
         Waypoint target,
@@ -67,16 +65,14 @@ public static class GamepadNavigator
             return GamepadMoveOutcome.Arrived;
         }
 
-        var align = await AlignByMovementAsync(
-            gamepad, map, targetGame, mapName, mapMatchMethod, ct);
-        if (align.Arrived)
-        {
-            return GamepadMoveOutcome.Arrived;
-        }
+        var a1 = ComputeTargetAngle(current.Value, targetGame);
+        Logger.LogInformation(
+            "手柄移动：C=({CX:F1},{CY:F1}) T=({TX:F1},{TY:F1}) A1={A1:F1}°",
+            current.Value.X, current.Value.Y, targetGame.X, targetGame.Y, a1);
 
-        if (align.Position is null)
+        if (!await AlignByCameraAsync(gamepad, a1, ct))
         {
-            Logger.LogWarning("手柄移动：位移方向对准失败");
+            Logger.LogWarning("手柄移动：相机方向对准失败");
             return GamepadMoveOutcome.Failed;
         }
 
@@ -132,20 +128,19 @@ public static class GamepadNavigator
 
                 lastDistance = distance;
 
-                // 距离连续增大：方向反了，停下重新测位移并对准
                 if (increaseCount >= 5)
                 {
-                    Logger.LogWarning("手柄移动：距离连续增大，重新测位移方向");
+                    Logger.LogWarning("手柄移动：距离连续增大，重新识别相机方向");
                     gamepad.ReleaseLeftStick();
 
-                    align = await AlignByMovementAsync(
-                        gamepad, map, targetGame, mapName, mapMatchMethod, ct);
-                    if (align.Arrived)
+                    var moved = await DetectGamePositionAsync(map, mapName, mapMatchMethod);
+                    if (moved is null)
                     {
-                        return GamepadMoveOutcome.Arrived;
+                        return GamepadMoveOutcome.Failed;
                     }
 
-                    if (align.Position is null)
+                    a1 = ComputeTargetAngle(moved.Value, targetGame);
+                    if (!await AlignByCameraAsync(gamepad, a1, ct))
                     {
                         return GamepadMoveOutcome.Failed;
                     }
@@ -174,79 +169,39 @@ public static class GamepadNavigator
     }
 
     /// <summary>
-    /// 通过“轻推后的实际位移方向”对准目标，不使用白色扇形。
+    /// 右摇杆小步闭环，把相机朝向转到 A1。
+    /// 每次脉冲后重新计算 A2，不依赖白色扇形。
     /// </summary>
-    private static async Task<(Point2f? Position, bool Arrived)> AlignByMovementAsync(
+    private static async Task<bool> AlignByCameraAsync(
         GamepadInputBackend gamepad,
-        ISceneMap map,
-        Point2f targetGame,
-        string mapName,
-        string mapMatchMethod,
+        double a1,
         CancellationToken ct)
     {
         var lastDiff = 0.0;
 
         for (var attempt = 0; attempt < MaxAlignAttempts; attempt++)
         {
-            var c0 = await DetectGamePositionAsync(map, mapName, mapMatchMethod);
-            if (c0 is null)
+            using var screen = TaskControl.CaptureToRectArea();
+            var a2Screen = CameraOrientation.Compute(screen.SrcMat);
+            if (a2Screen < 0)
             {
-                return (null, false);
+                Logger.LogWarning("手柄移动：相机方向识别失败");
+                return false;
             }
 
-            if (Distance(c0.Value, targetGame) < ArriveDistance)
-            {
-                return (c0, true);
-            }
-
-            // 轻推一小段
-            gamepad.HoldLeftStick(0, NudgeMagnitude);
-            await TaskControl.Delay(NudgeMs, ct);
-            gamepad.ReleaseLeftStick();
-            await TaskControl.Delay(120, ct);
-
-            var c1 = await DetectGamePositionAsync(map, mapName, mapMatchMethod);
-            if (c1 is null)
-            {
-                continue;
-            }
-
-            var dx = c1.Value.X - c0.Value.X;
-            var dy = c1.Value.Y - c0.Value.Y;
-            var moved = Math.Sqrt(dx * dx + dy * dy);
-            if (moved < 1)
-            {
-                Logger.LogWarning(
-                    "手柄移动：轻推位移过小（{Moved:F1}）C0=({X0:F1},{Y0:F1}) C1=({X1:F1},{Y1:F1})，重试",
-                    moved, c0.Value.X, c0.Value.Y, c1.Value.X, c1.Value.Y);
-                continue;
-            }
-
-            if (Distance(c1.Value, targetGame) < ArriveDistance)
-            {
-                return (c1, true);
-            }
-
-            // 实际移动方向
-            var moveAngle = Normalize360(Math.Atan2(dy, dx) * 180.0 / Math.PI);
-            var targetAngle = Normalize360(Math.Atan2(
-                targetGame.Y - c1.Value.Y,
-                targetGame.X - c1.Value.X) * 180.0 / Math.PI);
-            var diff = NormalizeAngle(targetAngle - moveAngle);
+            var a2 = Normalize360(360.0 - a2Screen);
+            var diff = NormalizeAngle(a1 - a2);
 
             Logger.LogInformation(
-                "手柄移动：测位移 C0=({X0:F1},{Y0:F1}) C1=({X1:F1},{Y1:F1}) 位移={Moved:F1} 移动角={Move:F1}° 目标角={Target:F1}° diff={Diff:F1}° attempt={Attempt}",
-                c0.Value.X, c0.Value.Y, c1.Value.X, c1.Value.Y,
-                moved, moveAngle, targetAngle, diff, attempt);
+                "手柄移动：相机对准 A1={A1:F1}° A2={A2:F1}° diff={Diff:F1}° attempt={Attempt}",
+                a1, a2, diff, attempt);
 
             if (Math.Abs(diff) < 5)
             {
-                Logger.LogInformation("手柄移动：位移方向已对准，diff={Diff:F1}°", diff);
-                return (c1, false);
+                return true;
             }
 
-            // 近距离小脉冲；已转过头则减半
-            var duration = Math.Clamp((int)(Math.Abs(diff) * 0.8), 30, 120);
+            var duration = Math.Clamp((int)(Math.Abs(diff) * 0.8), 40, 150);
             if (lastDiff != 0 && Math.Sign(diff) != Math.Sign(lastDiff))
             {
                 duration = Math.Max(20, duration / 2);
@@ -257,14 +212,21 @@ public static class GamepadNavigator
             // diff > 0 需要逆时针 → 右摇杆左推
             var stickX = -Math.Sign(diff) * 0.35;
             Logger.LogInformation(
-                "手柄移动：位移对准脉冲 diff={Diff:F1}° stickX={X:F2} 时长={D}ms",
+                "手柄移动：相机脉冲 diff={Diff:F1}° stickX={X:F2} 时长={D}ms",
                 diff, stickX, duration);
 
             gamepad.SetRightStick(stickX, 0, duration);
             await TaskControl.Delay(150, ct);
         }
 
-        return (null, false);
+        return false;
+    }
+
+    private static double ComputeTargetAngle(Point2f current, Point2f target)
+    {
+        return Normalize360(Math.Atan2(
+            target.Y - current.Y,
+            target.X - current.X) * 180.0 / Math.PI);
     }
 
     private static async Task<Point2f?> DetectGamePositionAsync(

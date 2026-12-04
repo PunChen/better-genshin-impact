@@ -1,4 +1,3 @@
-using BetterGenshinImpact.Core.Input.Backends.Gamepad;
 using BetterGenshinImpact.GameTask.Model.Area;
 using OpenCvSharp;
 using System;
@@ -24,13 +23,26 @@ public class CameraOrientation
     public static float Compute(Mat mat)
     {
         var assets = MapAssets.Get(mat.Width, mat.Height);
-        if (GamepadMode.Enabled)
+        return ComputeByMiniMap(mat, assets.MimiMapRect);
+    }
+
+    /// <summary>
+    /// 按指定小地图矩形裁剪、缩放，再复用键鼠模式的极坐标边缘投票算法。
+    /// 键鼠与手柄共用此入口，仅裁剪矩形不同。
+    /// </summary>
+    public static float ComputeByMiniMap(Mat mat, Rect miniMapRect)
+    {
+        using var miniMap = new Mat(mat, miniMapRect);
+        if (miniMap.Width == MapAssets.MiniMapReferenceSize
+            && miniMap.Height == MapAssets.MiniMapReferenceSize)
         {
-            return ComputeByGamepadMiniMap(mat);
+            return ComputeMiniMap(miniMap.Clone());
         }
 
-        using var mimiMap = assets.GetMiniMapMat(mat);
-        return ComputeMiniMap(mimiMap);
+        using var normalized = new Mat();
+        Cv2.Resize(miniMap, normalized,
+            new OpenCvSharp.Size(MapAssets.MiniMapReferenceSize, MapAssets.MiniMapReferenceSize));
+        return ComputeMiniMap(normalized);
     }
 
     /// <summary>
@@ -40,17 +52,7 @@ public class CameraOrientation
     public static float ComputeByGamepadMiniMap(Mat mat)
     {
         var assets = MapAssets.Get(mat.Width, mat.Height);
-        using var gamepadMiniMap = new Mat(mat, assets.MimiMapRect);
-        if (gamepadMiniMap.Width == MapAssets.MiniMapReferenceSize
-            && gamepadMiniMap.Height == MapAssets.MiniMapReferenceSize)
-        {
-            return ComputeMiniMap(gamepadMiniMap.Clone());
-        }
-
-        using var normalized = new Mat();
-        Cv2.Resize(gamepadMiniMap, normalized,
-            new OpenCvSharp.Size(MapAssets.MiniMapReferenceSize, MapAssets.MiniMapReferenceSize));
-        return ComputeMiniMap(normalized);
+        return ComputeByMiniMap(mat, assets.MimiMapRect);
     }
 
     /// <summary>
