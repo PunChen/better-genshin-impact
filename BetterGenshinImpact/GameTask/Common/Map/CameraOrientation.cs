@@ -26,18 +26,31 @@ public class CameraOrientation
         var assets = MapAssets.Get(mat.Width, mat.Height);
         if (GamepadMode.Enabled)
         {
-            using var gamepadMiniMap = new Mat(mat, assets.MimiMapRect);
-
-            // 手柄模式使用白色分界线角平分线作为相机朝向
-            var sectorAngle = ComputeByMinimapSector(gamepadMiniMap);
-            if (sectorAngle >= 0)
-            {
-                return sectorAngle;
-            }
+            return ComputeByGamepadMiniMap(mat);
         }
 
         using var mimiMap = assets.GetMiniMapMat(mat);
         return ComputeMiniMap(mimiMap);
+    }
+
+    /// <summary>
+    /// 手柄模式：裁出手柄小地图，缩放到键盘参考尺寸后，
+    /// 复用键鼠模式的极坐标边缘投票算法。
+    /// </summary>
+    public static float ComputeByGamepadMiniMap(Mat mat)
+    {
+        var assets = MapAssets.Get(mat.Width, mat.Height);
+        using var gamepadMiniMap = new Mat(mat, assets.MimiMapRect);
+        if (gamepadMiniMap.Width == MapAssets.MiniMapReferenceSize
+            && gamepadMiniMap.Height == MapAssets.MiniMapReferenceSize)
+        {
+            return ComputeMiniMap(gamepadMiniMap.Clone());
+        }
+
+        using var normalized = new Mat();
+        Cv2.Resize(gamepadMiniMap, normalized,
+            new OpenCvSharp.Size(MapAssets.MiniMapReferenceSize, MapAssets.MiniMapReferenceSize));
+        return ComputeMiniMap(normalized);
     }
 
     /// <summary>
